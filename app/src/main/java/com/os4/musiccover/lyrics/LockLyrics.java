@@ -1,4 +1,5 @@
 package com.os4.musiccover.lyrics;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Settings;
 import com.os4.musiccover.ModuleState;
 import com.os4.musiccover.card.MediaCard;
@@ -464,6 +465,28 @@ public final class LockLyrics {
         sLeavingAt = SystemClock.uptimeMillis();
         sLastLeave = by + "@" + sLeavingAt;
         sLeaving = true;
+    }
+
+    /** Clears stale leaving state when HyperLight opens its unlocked lockscreen-integrated shade. */
+    public static void clearLeavingForCompat() {
+        sLeaving = false;
+    }
+
+    /** Unhosts non-HDR compat placement and resets HDR window translation when HyperLight closes. */
+    public static void onCompatExited() {
+        LyricView v = sView;
+        if (v != null && sCompatHost != null && v.getParent() == sCompatHost) {
+            unhost(v);
+        }
+        sCompatHost = null;
+        if (!Main.realKeyguardLocked()) {
+            LyricWindow.syncCompatTransform();
+        }
+    }
+
+    /** Syncs the HDR lyric window translation with HyperLight's root pull-down offset. */
+    public static void syncCompatWindow() {
+        LyricWindow.syncCompatTransform();
     }
 
     /** When and by which door the lock screen last left, for the probe. Survives the clear. */
@@ -1374,7 +1397,13 @@ public final class LockLyrics {
         return LyricWindow.add(anchor);
     }
 
-    /** HDR off: the keyguard's foreground layer, beside the clock and the card. */
+    private static volatile ViewGroup sCompatHost;
+
+    /**
+     * HDR off: the keyguard's foreground layer, beside the clock and the card; or while HyperLight
+     * hides keyguard_foreground_layer, temporarily inside the foreground layer's parent at the
+     * same Z-slot so lyrics remain visible during the unlocked notification centre.
+     */
     private static LyricView inLayer(View anchor) {
         LyricView old = sView;
         if (old != null && LyricWindow.owns(old)) unhost(old);
@@ -1383,7 +1412,18 @@ public final class LockLyrics {
         int id = anchor.getResources().getIdentifier(
                 "keyguard_foreground_layer", "id", "com.android.systemui");
         View layer = id == 0 ? null : anchor.getRootView().findViewById(id);
-        if (!(layer instanceof ViewGroup)) {
+        boolean compatActive = HyperLightCompat.active();
+        ViewGroup host = null;
+        int insertIndex = -1;
+        if (compatActive && layer != null && layer.getParent() instanceof ViewGroup) {
+            host = (ViewGroup) layer.getParent();
+            insertIndex = Math.max(0, host.indexOfChild(layer));
+            sCompatHost = host;
+        } else if (layer instanceof ViewGroup) {
+            host = (ViewGroup) layer;
+            sCompatHost = null;
+        }
+        if (host == null) {
             Xp.log(TAG + "keyguard_foreground_layer not found");
             return null;
         }
@@ -1391,14 +1431,36 @@ public final class LockLyrics {
             sView = new LyricView(anchor.getContext());
         }
         LyricView v = sView;
-        if (v.getParent() != layer) {
+        if (v.getId() == View.NO_ID) {
+            v.setId(View.generateViewId());
+        }
+        if (v.getParent() != host) {
             if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
-            ((ViewGroup) layer).addView(v, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            Gen.ownView((ViewGroup) layer, v);
-            Xp.log(TAG + "view attached, " + sLines.size() + " lines");
+            ViewGroup.LayoutParams lp = compatLayoutParamsFor(host, layer);
+            if (insertIndex >= 0 && insertIndex <= host.getChildCount()) {
+                host.addView(v, insertIndex, lp);
+            } else {
+                host.addView(v, lp);
+            }
+            Gen.ownView(host, v);
+            Xp.log(TAG + "view attached, " + sLines.size() + " lines"
+                    + (compatActive ? " (hyperlight compat)" : ""));
         }
         return v;
+    }
+
+    private static ViewGroup.LayoutParams compatLayoutParamsFor(ViewGroup host, View template) {
+        if (template != null && template.getParent() == host && template.getLayoutParams() != null) {
+            ViewGroup.LayoutParams src = template.getLayoutParams();
+            if (host.getClass().getName().contains("ConstraintLayout")) {
+                try {
+                    return src.getClass().getConstructor(src.getClass()).newInstance(src);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
     }
 
     /**
@@ -1672,6 +1734,9 @@ public final class LockLyrics {
         }
         CoverPush.sendToWallpaper("lyricblur", want, state >>> 1);
         CoverPush.updateVideoCoverBlur(want);
+        if (HyperLightCompat.enabled()) {
+            Main.main().post(HyperLightCompat::onCoverUpdated);
+        }
         Xp.log(TAG + "cover blur " + (want ? "on" : "off") + (again ? " (told again)" : ""));
     }
 

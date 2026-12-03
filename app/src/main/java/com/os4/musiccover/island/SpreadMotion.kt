@@ -1,5 +1,6 @@
 package com.os4.musiccover.island
 
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Main
 import com.os4.musiccover.Gen
 import com.os4.musiccover.Xp
@@ -209,6 +210,7 @@ internal class SpreadMotion(
 
     /** Even a lone stacked card uses the list whose downward pull returns it to its island. */
     fun beginStackSpread(startY: Float): Boolean {
+        if (HyperLightCompat.active()) return false
         if (!views.stackedStyle() || rowState.islandKeys.isEmpty() || busyForStackSpread() ||
             views.player?.visibility != View.VISIBLE) return false
         // The music alone, and no notification in the stack either: there is no list to spread
@@ -339,7 +341,7 @@ internal class SpreadMotion(
     val spreadFrame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) { android.os.Trace.beginSection("MC spread"); try {
             val s = spread ?: return
-            if (rowState.destroyed || !Main.keyguardLocked() || MiniPlayerScene.keyguardGoingAway) {
+            if (rowState.destroyed || !Main.keyguardLocked() || MiniPlayerScene.effectivelyGoingAway) {
                 // Open, it opens again on the next lock screen (the user, 2026-10-24).
                 listKept = s.phase == SPREAD_OPEN && s.progress >= 0.5f
                 endSpread(folded = s.progress < 0.5f, why = "lock screen gone")

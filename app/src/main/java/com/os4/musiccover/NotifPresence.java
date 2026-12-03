@@ -52,6 +52,7 @@ public final class NotifPresence {
                 Object[] args = chain.getArgs().toArray();
                 if (args.length != 2 || !(args[1] instanceof Boolean)) return chain.proceed();
                 sPanel = args[0];
+                HyperLightCompat.noteKeyguardPanel(args[0]);
                 boolean says = (Boolean) args[1];
                 // Our own re-throw carries the system's word, not a new one.
                 if (!sOurs) sSystemSays = says;

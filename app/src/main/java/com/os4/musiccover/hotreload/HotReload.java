@@ -4,6 +4,7 @@ import com.os4.musiccover.BuildConfig;
 import com.os4.musiccover.Gen;
 import com.os4.musiccover.HandleStore;
 import com.os4.musiccover.HotReloadPolicy;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.ModuleState;
 import com.os4.musiccover.ProbeGuard;
@@ -313,6 +314,7 @@ public final class HotReload {
             out.add(new Object[]{"clock", Main.sContainer});
             out.add(new Object[]{"mediacard", MediaCard.save()});
             out.add(new Object[]{"island", MiniPlayerRuntime.save()});
+            out.add(new Object[]{"hlcompat", HyperLightCompat.save()});
             // The combines, and the policy flows the running collection actually reads: the
             // combine is collected once (stateIn Eagerly), so only those flows can still move it.
             out.add(new Object[]{"notifsink", Main.sNotificationSink.owners()});
@@ -673,6 +675,7 @@ public final class HotReload {
                 Object[] island = null;
                 Object[] notifSink = null;
                 Object[] notifPolicy = null;
+                Object[] hlCompat = null;
                 android.view.View container = null;
                 for (Object[] f : features) {
                     if (f == null || f.length < 2 || !(f[0] instanceof String)) continue;
@@ -697,6 +700,9 @@ public final class HotReload {
                         case "notifpolicy":
                             if (f[1] instanceof Object[]) notifPolicy = (Object[]) f[1];
                             break;
+                        case "hlcompat":
+                            if (f[1] instanceof Object[]) hlCompat = (Object[]) f[1];
+                            break;
                         default:
                             break;
                     }
@@ -706,6 +712,7 @@ public final class HotReload {
                 final Object[] fIsland = island;
                 final Object[] fNotifSink = notifSink;
                 final Object[] fNotifPolicy = notifPolicy;
+                final Object[] fHlCompat = hlCompat;
                 final android.view.View fContainer = container;
                 if (fCore != null) step("core", () -> applyCore(fCore));
                 if (ctx == null) {
@@ -753,6 +760,9 @@ public final class HotReload {
                         }
                     } else {
                         Xp.log(TAG + "adopted with no clock container; the next attach puts it up");
+                    }
+                    if (!broken && fHlCompat != null) {
+                        step("hyperlight compat", () -> HyperLightCompat.adopt(fHlCompat));
                     }
                 }
             } catch (Throwable t) {

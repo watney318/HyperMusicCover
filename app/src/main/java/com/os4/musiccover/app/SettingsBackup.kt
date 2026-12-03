@@ -45,6 +45,8 @@ object SettingsBackup {
     private const val KEY_LYRICS_APPEARANCE = "lyricsAppearance"
     private const val KEY_FP_AVOID = "fingerprintAvoid"
     private const val KEY_TRANSIT = "amapTransit"
+    private const val KEY_HYPERLIGHT_COMPAT = "hyperLightCompat"
+    private const val KEY_WALLPAPER_TRANSITION_BLUR = "wallpaperTransitionBlur"
     /** The whole notification-shade page, as one object keyed the way the module names them. */
     private const val KEY_SHADE = "shade"
     private const val KEY_MINI = "lockscreenMiniPlayer"
@@ -95,6 +97,8 @@ object SettingsBackup {
             }
             json.put(KEY_FP_AVOID, module.fpAvoid)
             json.put(KEY_TRANSIT, module.transit)
+            json.put(KEY_HYPERLIGHT_COMPAT, module.hyperLightCompat)
+            json.put(KEY_WALLPAPER_TRANSITION_BLUR, module.wallpaperTransitionBlur)
             if (alive) {
                 // Written whole rather than key by key, because the map is built from the module's
                 // own list of keys - this file has no idea what is in it, which is the point.
@@ -203,6 +207,15 @@ object SettingsBackup {
             }
             if (obj.has(KEY_TRANSIT)) {
                 ModuleBridge.setTransit(context, obj.getBoolean(KEY_TRANSIT))
+            }
+            if (obj.has(KEY_HYPERLIGHT_COMPAT)) {
+                ModuleBridge.setHyperLightCompat(context, obj.getBoolean(KEY_HYPERLIGHT_COMPAT))
+            }
+            if (obj.has(KEY_WALLPAPER_TRANSITION_BLUR)) {
+                ModuleBridge.setWallpaperTransitionBlur(
+                    context,
+                    obj.getBoolean(KEY_WALLPAPER_TRANSITION_BLUR),
+                )
             }
             // EVERY key in the object, not a chosen few. A restore that puts back some of the
             // shade page and leaves the rest at whatever this device happened to have is worse

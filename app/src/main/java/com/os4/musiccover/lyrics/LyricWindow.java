@@ -1,4 +1,6 @@
 package com.os4.musiccover.lyrics;
+
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.LockTaps;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.Gen;
@@ -129,7 +131,7 @@ final class LyricWindow {
      * card's container and keyguard_info_layer, exactly as they were when this was a child.
      */
     static float hostAlpha() {
-        View h = host();
+        View h = HyperLightCompat.active() ? HyperLightCompat.keyguardRootView() : host();
         if (h == null) return 1f;
         if (!h.isShown()) return 0f;
         float a = 1f;
@@ -138,6 +140,16 @@ final class LyricWindow {
             a *= v.getAlpha() * v.getTransitionAlpha();
         }
         return Math.max(0f, Math.min(1f, a));
+    }
+
+    /** Tracks HyperLight's keyguardRootView translation while HDR lyrics live in their own window. */
+    static void syncCompatTransform() {
+        LyricView v = sView;
+        if (v == null || !v.isAttachedToWindow()) return;
+        float tx = HyperLightCompat.rootTranslationX();
+        float ty = HyperLightCompat.rootTranslationY();
+        if (v.getTranslationX() != tx) v.setTranslationX(tx);
+        if (v.getTranslationY() != ty) v.setTranslationY(ty);
     }
 
     /**

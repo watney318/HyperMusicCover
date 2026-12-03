@@ -30,6 +30,7 @@ internal object SettingsPlan {
         SettingSpec.SEEK_GLOW,
         SettingSpec.TAP_TOGGLE,
         SettingSpec.FADE_WALLPAPER,
+        SettingSpec.WALLPAPER_TRANSITION_BLUR,
         SettingSpec.MOTION,
         SettingSpec.MOTION_ON_DATA,
         SettingSpec.VIDEO_FADE,
@@ -53,6 +54,7 @@ internal object SettingsPlan {
         SettingSpec.TRANSIT,
         SettingSpec.PICKUP,
         SettingSpec.PICKUP_CARD,
+        SettingSpec.HYPERLIGHT_COMPAT,
     )
 
     /** The rest of the lyric style's entry. */

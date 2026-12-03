@@ -1,4 +1,5 @@
 package com.os4.musiccover.clock;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.ModuleState;
 import com.os4.musiccover.NotifPresence;
@@ -1951,14 +1952,28 @@ public final class ClockCollapse {
     /** Where the transition running now takes sCenterK from and to. */
     private static float sCenterFrom = 0f, sCenterTo = 1f;
 
+    /**
+     * While HyperLight drives the unlocked notification centre, {@code keyguardRootView} carries the
+     * panel's swipe-up/horizontal translations. Excluding that root's translation from ancestor sums
+     * keeps collapsed clock poses in root-local space so clock/date ride the swipe with the panel.
+     */
+    public static boolean shouldSkipAncestorTranslation(boolean compatActive,
+                                                        Object ancestor,
+                                                        Object compatRoot) {
+        return compatActive && compatRoot != null && ancestor == compatRoot;
+    }
+
     /** parentTop's twin across: v's parent's origin x, our own transforms above it excluded. */
     private static float parentLeft(View v) {
         if (!(v.getParent() instanceof View)) return 0f;
+        boolean compat = HyperLightCompat.active();
+        View compatRoot = compat ? HyperLightCompat.keyguardRootView() : null;
         float x = 0f;
         View p = (View) v.getParent();
         while (p.getParent() instanceof View) {
             View pp = (View) p.getParent();
-            x += p.getLeft() + p.getTranslationX() - pp.getScrollX();
+            float tx = shouldSkipAncestorTranslation(compat, p, compatRoot) ? 0f : p.getTranslationX();
+            x += p.getLeft() + tx - pp.getScrollX();
             p = pp;
         }
         p.getLocationOnScreen(LOC);
@@ -1994,11 +2009,14 @@ public final class ClockCollapse {
      */
     private static float parentTop(View v) {
         if (!(v.getParent() instanceof View)) return 0f;
+        boolean compat = HyperLightCompat.active();
+        View compatRoot = compat ? HyperLightCompat.keyguardRootView() : null;
         float y = 0f;
         View p = (View) v.getParent();
         while (p.getParent() instanceof View) {
             View pp = (View) p.getParent();
-            y += p.getTop() + p.getTranslationY() - pp.getScrollY();
+            float ty = shouldSkipAncestorTranslation(compat, p, compatRoot) ? 0f : p.getTranslationY();
+            y += p.getTop() + ty - pp.getScrollY();
             p = pp;
         }
         p.getLocationOnScreen(LOC);

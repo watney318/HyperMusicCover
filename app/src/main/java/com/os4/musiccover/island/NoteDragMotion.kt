@@ -1,6 +1,7 @@
 package com.os4.musiccover.island
 
 import com.os4.musiccover.Gen
+import com.os4.musiccover.HyperLightCompat
 import android.view.View
 import kotlin.math.abs
 
@@ -121,6 +122,7 @@ internal class NoteDragMotion(
             }
             return cardExchange.startExchange(key)
         }
+        if (HyperLightCompat.active()) stackHost.scrollStackToTopForCompat()
         if (noteMorphMotion.prepareFlight(key) == null) return false
         swapMotion.endSwap()
         rowHost.resetIslandDrag()

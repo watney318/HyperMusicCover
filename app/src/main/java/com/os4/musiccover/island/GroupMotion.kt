@@ -236,7 +236,8 @@ internal class GroupMotion(
 
     /** A notification's row, laid out and on screen above the row of islands. */
     internal fun rowReady(row: View): Boolean = row.isAttachedToWindow && row.isLaidOut &&
-        row.width > 0 && row.height > 0 && stackHost.rowOnScreen(row)
+        row.width > 0 && row.height > 0 && stackHost.rowOnScreen(row) &&
+        stackHost.targetStateReady(row)
 
     /**
      * The other island goes with the music's morph from here, between its place and [row]:

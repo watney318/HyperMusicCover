@@ -452,6 +452,8 @@ public class WallpaperProbe {
     public static volatile boolean sFrostSkipping;
 
     public static volatile WallpaperFade.GpuFade sGpuFade;
+    /** Soft midpoint blur during static lockscreen transitions & track swaps (settings toggle). */
+    public static volatile boolean sTransitionBlur;
     /** The probe's switch: `--es op gpufade --ez on false` puts the CPU fade back. */
     public static volatile boolean sGpuFadeOn = true;
     /** Set when the draw path met something it cannot handle; the CPU fade is used from then on. */
@@ -1132,10 +1134,15 @@ public class WallpaperProbe {
                     if (sOemDarkenKnown && !sDarkenBroken && mine) {
                         WallpaperFade.applyDarken(chain.getThisObject());
                     }
+                    WallpaperFade.GpuFade f = sGpuFade;
+                    if (mine && !(WallpaperVideo.on() || WallpaperEngines.sVideoGlLive)
+                            && f != null && f.peakBlurDp > 0f && !WallpaperFade.sBlurGlBroken) {
+                        return WallpaperFade.drawBlurredGpuFadeFrame(chain, f);
+                    }
                     Object r = mine && (WallpaperVideo.on() || WallpaperEngines.sVideoGlLive)
                             ? WallpaperEngines.drawWithVideo(chain) : chain.proceed();
                     if (!mine) return r;
-                    WallpaperFade.GpuFade f = sGpuFade;
+                    WallpaperFade.releaseBlurIfIdle();
                     if (f == null && sGlTex == 0) return r;
                     try {
                         WallpaperFade.drawGpuFade(chain.getThisObject(), f);
@@ -1426,6 +1433,9 @@ public class WallpaperProbe {
                         // A fade needs both ends of it in this process. Missing either one is
                         // not a failure, it is the old behaviour: swap the texture in one frame.
                         boolean fade = reload && i.getBooleanExtra("fade", false);
+                        if (i.hasExtra("fadeblur")) {
+                            sTransitionBlur = i.getBooleanExtra("fadeblur", sTransitionBlur);
+                        }
                         // The cover video's own crossfade, which SystemUI decides; carried on
                         // every push because the file it describes is rebuilt on every push.
                         VideoTakeover.sVideoFade = i.getBooleanExtra("vfade", VideoTakeover.sVideoFade);
@@ -1533,7 +1543,7 @@ public class WallpaperProbe {
                                         CoverStore.clear(cc);
                                         Xp.log(TAG + "art cleared");
                                     }
-                                });
+                                }, sFadeMs, sTransitionBlur ? WallpaperFade.ENTER_EXIT_BLUR_DP : 0f);
                                 return;
                             }
                             WallpaperFade.cancelAll();
@@ -1645,7 +1655,14 @@ public class WallpaperProbe {
                     } else if ("fadems".equals(op)) {
                         long v = i.getIntExtra("v", (int) sFadeMs);
                         sFadeMs = v < 60L ? 60L : (v > 1200L ? 1200L : v);
-                        Xp.log(TAG + "crossfade is now " + sFadeMs + "ms");
+                        if (i.hasExtra("fadeblur")) {
+                            sTransitionBlur = i.getBooleanExtra("fadeblur", sTransitionBlur);
+                        }
+                        Xp.log(TAG + "crossfade is now " + sFadeMs + "ms"
+                                + " (blur=" + sTransitionBlur + ")");
+                    } else if ("fadeblur".equals(op)) {
+                        sTransitionBlur = i.getBooleanExtra("on", false);
+                        Xp.log(TAG + "transition blur is now " + (sTransitionBlur ? "ON" : "off"));
                     } else if ("trackfadems".equals(op)) {
                         long v = i.getIntExtra("v", (int) sTrackFadeMs);
                         // Floored at a frame: the GPU fade divides by this.
@@ -1992,6 +2009,7 @@ public class WallpaperProbe {
     public static void retireForReload() {
         sKeepPumping = false;
         KEEP_MAIN.removeCallbacks(WallpaperEngines.KEEP_PUMP);
+        WallpaperFade.retireGl();
         WallpaperVideo.retire();
         sComposed = null;
         sFitted = null;
@@ -2139,7 +2157,10 @@ public class WallpaperProbe {
             WallpaperFade.cancelAll();
             VideoTakeover.videoWindowTakeover(false);
         } else if (fade && from != null && to != null) {
-            WallpaperFade.startFade(from, to, null, trackChange ? sTrackFadeMs : sFadeMs);
+            float blurDp = sTransitionBlur
+                    ? (trackChange ? WallpaperFade.TRACK_SWAP_BLUR_DP : WallpaperFade.ENTER_EXIT_BLUR_DP)
+                    : 0f;
+            WallpaperFade.startFade(from, to, null, trackChange ? sTrackFadeMs : sFadeMs, blurDp);
         } else {
             WallpaperFade.cancelAll();
             if (reload) WallpaperEngines.reloadTexture();

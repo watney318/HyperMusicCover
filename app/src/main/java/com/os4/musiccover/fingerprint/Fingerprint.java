@@ -296,7 +296,7 @@ public final class Fingerprint {
             if (dozing != null && authen != null) break;
             cur = cur instanceof View ? ((View) cur).getParent() : null;
         }
-        if (dozing == null && authen == null) return Main.keyguardShowing();
+        if (dozing == null && authen == null) return Main.realKeyguardLocked();
         return Boolean.TRUE.equals(dozing) || Boolean.TRUE.equals(authen);
     }
 

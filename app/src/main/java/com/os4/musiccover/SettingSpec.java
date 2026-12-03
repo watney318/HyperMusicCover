@@ -109,6 +109,8 @@ public final class SettingSpec {
     /** Double-tap the lock screen to swap cover and wallpaper. */
     public static final SettingSpec TAP_TOGGLE = bool("tap", true);
     public static final SettingSpec FADE_WALLPAPER = bool("fadewp", true);
+    /** Optional soft midpoint blur during wallpaper/cover transitions and track swaps (lockscreen + unlocked NC). */
+    public static final SettingSpec WALLPAPER_TRANSITION_BLUR = bool("wpblurfade", false);
     public static final SettingSpec VIDEO_FADE = bool("vcfade", false);
     /** 0 off, 1 hold for the wallpaper window, 2 stretch by the measured gap. */
     public static final SettingSpec FADE_MODE = integer("fsmode2", 1, 0, 2);
@@ -191,4 +193,12 @@ public final class SettingSpec {
      * state file still keeps it as "card".
      */
     public static final SettingSpec PICKUP_CARD = bool("pickupcard", true);
+
+    // ---------------------------------------------------------------- third-party compatibility
+
+    /**
+     * Sync cover, clock, media card, lyrics and super island into HyperLight's unlocked
+     * lockscreen notification centre. Off by default; gated on runtime HyperLight signals.
+     */
+    public static final SettingSpec HYPERLIGHT_COMPAT = bool("hyperlightcompat", false);
 }

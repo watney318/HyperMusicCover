@@ -889,6 +889,16 @@ public final class Settings {
             .op("fadewp", "on", Absent.TOGGLE)
             .file("fadewp");
 
+    /** Soft midpoint blur during wallpaper <-> cover transitions and track swaps. */
+    public static final Bool WALLPAPER_TRANSITION_BLUR = new Bool(SettingSpec.WALLPAPER_TRANSITION_BLUR)
+            .op("wpblurfade", "on", Absent.TOGGLE)
+            .apply((c, v) -> {
+                Settings.WALLPAPER_TRANSITION_BLUR.set(v);
+                CoverPush.pushFadeBlur(c);
+                return true;
+            })
+            .file("wpblurfade");
+
     /**
      * Apple Music's motion artwork in place of the still cover. Off by default. See MotionCover.
      */
@@ -1148,6 +1158,18 @@ public final class Settings {
     public static final Bool PICKUP_CARD = new Bool(SettingSpec.PICKUP_CARD)
             .op("pickup", "card", Absent.IGNORE).absent(true)
             .file("card");
+
+    // Third-party compatibility.
+
+    /** Sync lockscreen music cover and super island state into HyperLight's lockscreen shade. */
+    public static final Bool HYPERLIGHT_COMPAT = new Bool(SettingSpec.HYPERLIGHT_COMPAT)
+            .op("hyperlightcompat", "on", Absent.TOGGLE)
+            .apply((c, v) -> {
+                Settings.HYPERLIGHT_COMPAT.set(v);
+                HyperLightCompat.onSettingChanged(v);
+                return true;
+            })
+            .file("hyperlightcompat");
 
     // ---------------------------------------------------------------- the doors
 

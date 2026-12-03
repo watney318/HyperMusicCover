@@ -1,4 +1,5 @@
 package com.os4.musiccover.cover;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.Settings;
 import com.os4.musiccover.Xp;
@@ -473,7 +474,11 @@ public final class CoverCardLayer extends View implements Choreographer.FrameCal
 
     private void followSwipeFade() {
         float a = 1f;
-        if (ClockCollapse.phase() != ClockCollapse.Phase.AOD) {
+        if (HyperLightCompat.active()) {
+            // HyperLight translates and fades keyguardRootView as a whole; don't let residual
+            // transitionAlpha on shared_notification_container hide the square card while unlocked.
+            a = 1f;
+        } else if (ClockCollapse.phase() != ClockCollapse.Phase.AOD) {
             View src = fadeSource;
             if (src == null || !src.isAttachedToWindow()) {
                 if (sFadeSourceId == -1) {
@@ -533,6 +538,21 @@ public final class CoverCardLayer extends View implements Choreographer.FrameCal
         CoverCardLayer v = sView;
         Prepared p = v == null ? null : v.current;
         return p == null || p.art.isRecycled() ? null : p.art;
+    }
+
+    /**
+     * Root-local bottom coordinate (px) reserved by the square cover card while visibly drawn,
+     * or {@code Float.NaN} when inactive/hidden/under lyrics. Used in portrait compat mode so
+     * HyperLight's top-anchored notifications do not overlap the square card.
+     */
+    public static float drawnBottomPx() {
+        CoverCardLayer v = sView;
+        if (v == null || v.getVisibility() != VISIBLE || v.opacity <= 0.05f
+                || Float.isNaN(v.drawY) || Float.isNaN(v.drawSide) || v.drawSide <= 0f
+                || LockLyrics.wantsAttached()) {
+            return Float.NaN;
+        }
+        return v.drawY + v.drawSide;
     }
 
     /** For `op cardstate`. */
@@ -679,7 +699,19 @@ public final class CoverCardLayer extends View implements Choreographer.FrameCal
         float media = ClockCollapse.unzoomY(this, Main.coverCardMediaTop());
         int[] loc = tmpLoc;
         getLocationOnScreen(loc);
-        return style.place(getWidth(), getHeight(), getResources().getDisplayMetrics().density,
+        float density = getResources().getDisplayMetrics().density;
+        if (HyperLightCompat.isLandscape()) {
+            // HyperLight splits landscape into clock (left) and notifications/media (right), so
+            // confine the square cover to the left column below the clock.
+            int[] col = HyperLightCompat.landscapeLeftColumn();
+            float colW = col[1] - col[0];
+            float safeBottom = Math.max(getHeight() * 0.45f, getHeight() - 32f * density);
+            CoverCardStyle.Rect r = style.place(colW, getHeight(), density,
+                    clock - loc[1], safeBottom);
+            return r == null ? null : new CoverCardStyle.Rect(
+                    r.x + col[0] - loc[0] + HyperLightCompat.rootTranslationX(), r.y, r.side);
+        }
+        return style.place(getWidth(), getHeight(), density,
                 clock - loc[1], media - loc[1]);
     }
 

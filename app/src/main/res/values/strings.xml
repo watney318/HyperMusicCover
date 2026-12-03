@@ -12,6 +12,8 @@
     <string name="cover_bias">封面纵向位置</string>
     <string name="cover_motion">动态封面</string>
     <string name="cover_motion_on_data">使用流量下载</string>
+    <string name="cover_transition_blur">壁纸切换模糊过渡</string>
+    <string name="cover_transition_blur_summary">原壁纸与音乐封面切换及切歌时叠加柔和模糊，同时作用于锁屏与解锁通知中心</string>
     <string name="cover_enabled">启用音乐锁屏封面</string>
     <string name="cover_style">封面展现形式</string>
     <string name="cover_style_full">全屏封面</string>
@@ -242,7 +244,7 @@
     <string name="features_cover_title">锁屏音乐封面</string>
     <string name="features_cover_summary">封面、时钟、媒体卡片</string>
     <string name="features_shade_title">通控中心（实验性功能）</string>
-    <string name="features_shade_summary">动态流光</string>
+    <string name="features_shade_summary">动态流光与第三方兼容</string>
     <string name="features_mini_title">锁屏超级岛</string>
     <string name="features_mini_summary">音乐、通知与导航</string>
     <string name="features_transit_title">主动智能</string>
@@ -267,6 +269,9 @@
     <string name="shade_mode">生效范围</string>
     <string name="shade_mode_restore">系统默认</string>
     <string name="shade_mode_keep">保持音乐封面</string>
+    <string name="shade_section_compat">第三方模块兼容</string>
+    <string name="shade_hyperlight_compat">兼容 HyperLight 锁屏通知中心</string>
+    <string name="shade_hyperlight_compat_summary">在 HyperLight 开启“通知锁屏一体”后，解锁下拉通知中心时同步音乐封面、时钟、媒体卡、歌词与锁屏超级岛状态</string>
 
     <!-- Settings for the lockscreen islands page. -->
     <string name="mini_page_title">锁屏超级岛</string>

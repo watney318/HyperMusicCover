@@ -9,6 +9,7 @@ import com.os4.musiccover.clock.ClockCollapse
 import com.os4.musiccover.clock.ClockRoom
 import com.os4.musiccover.clock.ClockRoomPolicy
 import com.os4.musiccover.cover.CoverMorphMotion
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Main
 import com.os4.musiccover.Settings
 import com.os4.musiccover.lyrics.TrackIdentity
@@ -592,6 +593,7 @@ internal class MiniPlayerController(
         // is still the small island's to tap.
         if ((v.visibility != View.VISIBLE || smallKey == null) &&
             cardExchange.exchange?.seats?.small == null) return false
+        if (HyperLightCompat.active() && y >= compatDismissTopOnScreen()) return false
         val xy = IntArray(2).also(host::getLocationOnScreen)
         if (stackedStyle()) {
             // Only the exposed lower rim selects the rear card; the face belongs to the front.
@@ -1065,7 +1067,7 @@ internal class MiniPlayerController(
     }
 
     /** The pill is on screen enough to be seen changing: lit or held into the AOD, the keyguard staying. */
-    override fun pillSeen(): Boolean = !MiniPlayerScene.keyguardGoingAway && followPillFade > 0.5f &&
+    override fun pillSeen(): Boolean = !MiniPlayerScene.effectivelyGoingAway && followPillFade > 0.5f &&
         (Main.screenOnCached() || MiniPlayerScene.aodActive)
 
 
@@ -1926,6 +1928,7 @@ internal class MiniPlayerController(
         if (!Main.miniPlayerMorphAllowed()) {
             return MiniPlayerRuntime.refused(what, "not allowed " + Main.miniPlayerMorphWhy())
         }
+        if (toNative && HyperLightCompat.active()) stackHost.scrollStackToTopForCompat()
         val native = transitionHeader() ?: return MiniPlayerRuntime.refused(what, "no card")
         if (scene && othersBesideMusic()) return startSceneFlight(native, toNative)
         // A switch still settling is finished where it was headed: the card morph has the pill.
@@ -2106,6 +2109,7 @@ internal class MiniPlayerController(
     fun dragSpan(): Float? {
         if (flightState.noteMorphKey != null) return noteDragMotion.noteSpan.takeIf { it > 0f }
         val pill = player?.restBoxOnScreen() ?: return null
+        if (HyperLightCompat.active()) stackHost.scrollStackToTopForCompat()
         val card = transitionHeader() ?: return null
         val xy = IntArray(2).also(card::getLocationOnScreen)
         return kotlin.math.abs(pill.y - xy[1]).coerceAtLeast(160f * density())
@@ -2113,6 +2117,7 @@ internal class MiniPlayerController(
 
     fun beginDragMorph(fromNative: Boolean): Boolean { android.os.Trace.beginSection("MC beginDragMorph"); try {
         if (player == null) return MiniPlayerRuntime.refused("drag", "no pill")
+        if (!fromNative && HyperLightCompat.active()) stackHost.scrollStackToTopForCompat()
         val native = transitionHeader() ?: return MiniPlayerRuntime.refused("drag", "no card")
         // Starts at the end it was pulled from; release() aims it once the lift decides.
         val next = groupMotion.prepareGroup(native, toNative = !fromNative)
@@ -2174,6 +2179,17 @@ internal class MiniPlayerController(
         }
     }
 
+    private fun compatNavBottomInsetPx(): Int = runCatching {
+        host.rootWindowInsets?.getInsetsIgnoringVisibility(
+            android.view.WindowInsets.Type.systemBars())?.bottom
+    }.getOrNull() ?: 0
+
+    private fun compatDismissTopOnScreen(): Float {
+        val hostXy = IntArray(2).also(host::getLocationOnScreen)
+        return hostXy[1] + host.height -
+            MiniPlayerGeometry.compatBottomReservePx(compatNavBottomInsetPx(), density())
+    }
+
     /**
      * The pill, when it is showing, takes touches and the point is on it - or near it: the
      * pill is a small target, and a swipe up that began just off it went to swipe-to-unlock.
@@ -2184,21 +2200,32 @@ internal class MiniPlayerController(
         if (editButtonUp()) return null
         val d = density()
         val xy = IntArray(2).also(view::getLocationOnScreen)
-        // Across to the torch and camera, which keep their own touches.
-        val lx = buttonEdge(left, inner = true) ?: (xy[0] - 8f * d)
-        val rx = buttonEdge(right, inner = false) ?: (xy[0] + view.width + 8f * d)
-        // From just above the pill down to the foot of the screen - a thumb starts a swipe low.
-        // A row lifted off the sensor has left that room, though: unlifted it ends at the foot,
-        // where the pill itself is, but lifted the region down there took swipes the row was no
-        // longer under, and the islands switched from the bottom of the screen with the pill up
-        // in the air (#81). Lifted, it ends 12dp under the pill's own bottom instead - the same
-        // margin the lift keeps from the sensor, so the sensor's own rect begins about where the
-        // region does and a finger put there is unlocking either way (#66).
-        val foot = if (fodLiftPx > 0.5f) (xy[1] + view.height + dp(FOD_MARGIN_DP)).toFloat()
-            else host.height.toFloat()
-        val inside = x >= minOf(lx, xy[0].toFloat()) && x < maxOf(rx, xy[0] + view.width.toFloat())
-            && y >= xy[1] - 36f * d && y < foot
-            && fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true
+        val inside = if (HyperLightCompat.active()) {
+            // Option B: leave the pill's visual position untouched, tighten its hit slop, and
+            // yield the bottom screen strip so upward dismissal gestures reach HyperLight NC.
+            val hostXy = IntArray(2).also(host::getLocationOnScreen)
+            val rect = MiniPlayerGeometry.compatPillTouchRect(
+                xy[0].toFloat(), xy[1].toFloat(), view.width.toFloat(), view.height.toFloat(),
+                (hostXy[1] + host.height).toFloat(), compatNavBottomInsetPx(), d)
+            x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3] &&
+                fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true
+        } else {
+            // Across to the torch and camera, which keep their own touches.
+            val lx = buttonEdge(left, inner = true) ?: (xy[0] - 8f * d)
+            val rx = buttonEdge(right, inner = false) ?: (xy[0] + view.width + 8f * d)
+            // From just above the pill down to the foot of the screen - a thumb starts a swipe low.
+            // A row lifted off the sensor has left that room, though: unlifted it ends at the foot,
+            // where the pill itself is, but lifted the region down there took swipes the row was no
+            // longer under, and the islands switched from the bottom of the screen with the pill up
+            // in the air (#81). Lifted, it ends 12dp under the pill's own bottom instead - the same
+            // margin the lift keeps from the sensor, so the sensor's own rect begins about where the
+            // region does and a finger put there is unlocking either way (#66).
+            val foot = if (fodLiftPx > 0.5f) (xy[1] + view.height + dp(FOD_MARGIN_DP)).toFloat()
+                else host.height.toFloat()
+            x >= minOf(lx, xy[0].toFloat()) && x < maxOf(rx, xy[0] + view.width.toFloat()) &&
+                y >= xy[1] - 36f * d && y < foot &&
+                fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true
+        }
         // The small island first: the camera's button (its shortcut_view_right_layout above
         // all) reaches well past its disc, over the small island's right half. Asked second, a
         // tap there was the camera's - and opened it (filmed 2026-09-25). Taken here, the whole
@@ -2517,12 +2544,12 @@ internal class MiniPlayerController(
         // Handing the card back then showed the whole OEM card through that fade - the
         // artwork flashing on every unlock. Until the lock screen is actually off the screen,
         // it keeps what it had; the pill fades with it (followShortcuts).
-        if (enabled && sessionUsable && MiniPlayerScene.keyguardGoingAway && Main.onKeyguardNow()) {
+        if (enabled && sessionUsable && MiniPlayerScene.effectivelyGoingAway && Main.onKeyguardNow()) {
             player?.setInteractionsEnabled(false)
             return
         }
         val keyguardOwned = enabled && sessionUsable &&
-            !MiniPlayerScene.keyguardGoingAway && Main.keyguardLocked()
+            !MiniPlayerScene.effectivelyGoingAway && Main.keyguardLocked()
         // The lock screen's own choice of pill or card holds through everything that passes over
         // the lock screen - the doze, the PIN pad, the control centre. It used to be dropped
         // for each of them, so the card came back for the doze and for every swipe that raised
@@ -2542,7 +2569,7 @@ internal class MiniPlayerController(
         // The discs are the lock screen's, not the row's: with no island at all - no music, no
         // notification, or the last one pulled out as its row - the torch and camera kept losing
         // their glass (2026-09-25, and #10/#17 after it). They stay wherever the row could be.
-        shortcutDiscs.discsWanted = enabled && !MiniPlayerScene.keyguardGoingAway && Main.keyguardLocked()
+        shortcutDiscs.discsWanted = enabled && !MiniPlayerScene.effectivelyGoingAway && Main.keyguardLocked()
         shortcutDiscs.rowWanted = keyguardOwned || shortcutDiscs.discsWanted && LockIslands.releasedKeys().isNotEmpty()
         // The control centre stands in for the lock screen's scene block, not for the row being
         // presentable at all. Tapped into the cover, the music is still the pill's choice - the
@@ -2590,7 +2617,7 @@ internal class MiniPlayerController(
         // it had come, the row let it into the stack first, and its row was drawn there, text and
         // icon, for the frames before the island took it (the torch's own notification after a
         // double tap on it, 2026-09-29).
-        val noteWouldShow = enabled && !MiniPlayerScene.keyguardGoingAway && Main.keyguardLocked() &&
+        val noteWouldShow = enabled && !MiniPlayerScene.effectivelyGoingAway && Main.keyguardLocked() &&
             sceneLandedAt == 0L && MiniPlayerPresentationPolicy.evaluate(
                 MiniPlayerPresentationInput(
                     enabled = true,

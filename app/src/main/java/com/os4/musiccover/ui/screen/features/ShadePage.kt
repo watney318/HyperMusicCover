@@ -19,7 +19,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.os4.musiccover.app.ModuleBridge
+import com.os4.musiccover.app.SettingsStore
 import com.os4.musiccover.R
+import com.os4.musiccover.ui.component.SettingsNotices
 import com.os4.musiccover.ui.util.PageScaffold
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -43,7 +45,8 @@ internal fun ShadePageView(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    var module by remember { mutableStateOf(ModuleBridge.State()) }
+    var module by remember { mutableStateOf(ModuleBridge.initialState()) }
+    val migrated by SettingsStore.migratedState.collectAsState()
     // Whether the module has had its chance to answer. Until it has, the page says nothing about
     // it: "not loaded" is as wrong a thing to show a phone that is still starting SystemUI as
     // "on" is to show one where the feature is off.
@@ -70,6 +73,7 @@ internal fun ShadePageView(
     // an unanswered query out of it; the fallback below is the module's ship default, which is
     // off now, so a key that is missing for any other reason reads as off too.
     val master = module.alive && (module.shade["enabled"] ?: 0) != 0
+    val compatEnabled = module.alive || migrated
 
     // Local first, then the module: its answer arrives a broadcast later.
     val push: (String, Int) -> Unit = { key, value ->
@@ -121,6 +125,23 @@ internal fun ShadePageView(
                                 onSelectedIndexChange = { push("mode", it) },
                             )
                         }
+                    }
+                }
+
+                SmallTitle(text = stringResource(R.string.shade_section_compat))
+                AppCard(modifier = Modifier.nextCard()) {
+                    Column {
+                        SettingsNotices(alive = module.alive)
+                        SwitchPreference(
+                            title = stringResource(R.string.shade_hyperlight_compat),
+                            summary = stringResource(R.string.shade_hyperlight_compat_summary),
+                            checked = module.hyperLightCompat,
+                            enabled = compatEnabled,
+                            onCheckedChange = { on ->
+                                module = module.copy(hyperLightCompat = on)
+                                ModuleBridge.setHyperLightCompat(context, on)
+                            },
+                        )
                     }
                 }
             }

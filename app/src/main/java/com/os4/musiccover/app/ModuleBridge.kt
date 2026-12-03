@@ -204,6 +204,10 @@ object ModuleBridge {
         val transit: Boolean = SettingSpec.TRANSIT.defBool,
         /** 取餐码: a 微信 order page's pickup code on the island (Settings.PICKUP). */
         val pickup: Boolean = SettingSpec.PICKUP.defBool,
+        /** Sync cover, clock, media card, lyrics and islands into HyperLight's lockscreen shade. */
+        val hyperLightCompat: Boolean = SettingSpec.HYPERLIGHT_COMPAT.defBool,
+        /** Soft midpoint blur during wallpaper/cover switches and track swaps. */
+        val wallpaperTransitionBlur: Boolean = SettingSpec.WALLPAPER_TRANSITION_BLUR.defBool,
         /**
          * 取餐码云端名单的状态：ColorOS 那一份自己的更新日期（空字符串＝从未同步过），
          * 和它有几个小程序。设置页那行「手动刷新取餐码云端规则」的副标题读的就是它。
@@ -680,6 +684,18 @@ object ModuleBridge {
     fun setPickup(context: Context, on: Boolean) =
         setting(context, SettingSpec.PICKUP, on) {
             send(context, "pickup") { putExtra("on", on) }
+        }
+
+    /** Sync lockscreen music cover and super island state into HyperLight's lockscreen shade. */
+    fun setHyperLightCompat(context: Context, on: Boolean) =
+        setting(context, SettingSpec.HYPERLIGHT_COMPAT, on) {
+            send(context, "hyperlightcompat") { putExtra("on", on) }
+        }
+
+    /** Soft midpoint blur during wallpaper <-> cover transitions and track swaps. */
+    fun setWallpaperTransitionBlur(context: Context, on: Boolean) =
+        setting(context, SettingSpec.WALLPAPER_TRANSITION_BLUR, on) {
+            send(context, "wpblurfade") { putExtra("on", on) }
         }
 
     /**
@@ -1201,6 +1217,8 @@ object ModuleBridge {
             settingsRev = b.getLong("settings_rev", 0L),
             hostInstallId = b.getString("install_id") ?: "",
             pickup = b.bool(SettingSpec.PICKUP),
+            hyperLightCompat = b.bool(SettingSpec.HYPERLIGHT_COMPAT),
+            wallpaperTransitionBlur = b.bool(SettingSpec.WALLPAPER_TRANSITION_BLUR),
             rulesDate = b.getString("rulesdate") ?: "",
             rulesCount = b.getInt("rulescount", 0),
             shade = b.keySet()

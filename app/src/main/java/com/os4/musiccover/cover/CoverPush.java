@@ -1,4 +1,5 @@
 package com.os4.musiccover.cover;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.ProbeGuard;
 import com.os4.musiccover.Settings;
@@ -10,13 +11,19 @@ import com.os4.musiccover.Gen;
 import com.os4.musiccover.lyrics.LockLyrics;
 import com.os4.musiccover.immersive.ImmersiveHost;
 import com.os4.musiccover.shade.ShadeLayer;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.HandlerThread;
+import android.view.animation.LinearInterpolator;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.util.Log;
@@ -42,6 +49,112 @@ public final class CoverPush {
     /** Keyed on the artwork itself, so the app can re-ask as often as it likes for free. */
     private static volatile int sThumbPrint;
     private static volatile byte[] sThumbJpg;
+
+    /**
+     * Full-screen sharp & frosted bitmaps precomposed for {@link HyperLightCompat}'s backdrop layer
+     * (since HyperLight shows the unlocked notification centre over the desktop wallpaper rather than
+     * locking through MIUI's wallpaper process). Never synchronously {@code .recycle()}d on swap or
+     * exit because {@code HyperLightBackdrop} crossfades and RenderThread draws asynchronously.
+     */
+    private static volatile Bitmap sCompatFull;
+    private static volatile Bitmap sCompatFrosted;
+    private static volatile String sCompatKey;
+    private static volatile int sCompatArtPrint;
+    private static volatile boolean sCompatBuilding;
+
+    private static String compatKeyFor(int artPrint, int w, int h, float bias, boolean card) {
+        return artPrint + ":" + w + "x" + h + ":" + bias + ":" + card;
+    }
+
+    private static boolean hasValidCompatBitmaps(String key, boolean card) {
+        Bitmap full = sCompatFull;
+        if (key == null || !key.equals(sCompatKey) || full == null || full.isRecycled()) {
+            return false;
+        }
+        if (card) return true;
+        Bitmap frosted = sCompatFrosted;
+        return frosted != null && !frosted.isRecycled();
+    }
+
+    public static int compatArtPrint() {
+        return Main.sVideoWallpaper ? sShownArtPrint : sCompatArtPrint;
+    }
+
+    public static Bitmap compatCoverBitmap(boolean blurWanted) {
+        if (!HyperLightCompat.enabled() || !Main.sCoverMode) return null;
+        if (Main.sVideoWallpaper) {
+            Bitmap sharp = Main.sCoverBitmap;
+            Bitmap frosted = Main.sCoverBlurBitmap;
+            Bitmap pick = (blurWanted && frosted != null && !frosted.isRecycled()) ? frosted : sharp;
+            return pick != null && !pick.isRecycled() ? pick : null;
+        }
+        Bitmap full = sCompatFull;
+        Bitmap frosted = sCompatFrosted;
+        if ((full == null || full.isRecycled()) && !sCompatBuilding && Main.sAppCtx != null) {
+            precomposeCompatAsync();
+            return null;
+        }
+        if (blurWanted && frosted != null && !frosted.isRecycled()) return frosted;
+        return full != null && !full.isRecycled() ? full : null;
+    }
+
+    public static void prepareCompatAsync() {
+        precomposeCompatAsync();
+    }
+
+    public static void precomposeCompatAsync() {
+        if (!HyperLightCompat.enabled() || Main.sVideoWallpaper) return;
+        final Context ctx = Main.sAppCtx;
+        if (ctx == null || sCompatBuilding) return;
+        sCompatBuilding = true;
+        Gen.thread("mc-compat-cover", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (!HyperLightCompat.enabled() || Main.sVideoWallpaper) return;
+                    Bitmap art = AlbumArt.albumArt(ctx);
+                    if (art == null || art.isRecycled()) return;
+                    int w = Main.sScreenW, h = Main.sScreenH;
+                    if (w <= 0 || h <= 0) return;
+                    int print = artPrint(art);
+                    boolean card = Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD;
+                    float bias = Settings.BIAS.get();
+                    String key = compatKeyFor(print, w, h, bias, card);
+                    if (hasValidCompatBitmaps(key, card)) return;
+                    Bitmap src = CoverCompose.prepareSource(art, w);
+                    Bitmap full = composeWallpaper(src, w, h, bias);
+                    Bitmap frosted = card ? null : CoverCompose.frostedFor(src, w, h, bias);
+                    setCompatBitmaps(full, frosted, key, print);
+                } catch (Throwable t) {
+                    Xp.w(Main.TAG + "compat cover prepare failed: " + t);
+                } finally {
+                    sCompatBuilding = false;
+                }
+            }
+        });
+    }
+
+    private static void setCompatBitmaps(final Bitmap full, final Bitmap frosted,
+                                         final String key, final int artPrint) {
+        Main.main().post(new Runnable() {
+            @Override
+            public void run() {
+                sCompatFull = full;
+                sCompatFrosted = frosted;
+                sCompatKey = key;
+                sCompatArtPrint = artPrint;
+                HyperLightCompat.onCoverUpdated();
+            }
+        });
+    }
+
+    public static void retireCompat() {
+        sCompatBuilding = false;
+        sCompatFull = null;
+        sCompatFrosted = null;
+        sCompatKey = null;
+        sCompatArtPrint = 0;
+    }
 
     /**
      * The current artwork, small, as a JPEG. Runs on the receiver's thread - the main one - so
@@ -121,9 +234,13 @@ public final class CoverPush {
         // the display off: the frames would be composed and uploaded into a screen nobody is
         // looking at, and the clock is not springing either.
         out.putExtra("fade", Settings.FADE_WALLPAPER.on() && Main.screenOn());
+        out.putExtra("fadeblur", Settings.WALLPAPER_TRANSITION_BLUR.on());
         if (!on) {
             MotionCover.onCoverOff();
             CoverCardLayer.clear();
+            if (HyperLightCompat.enabled()) {
+                Main.main().post(HyperLightCompat::onCoverUpdated);
+            }
             if (Main.sVideoWallpaper) showVideoCover(ctx, false, null, null, 0);
             out.putExtra("off", true);
             ProbeGuard.send(ctx, out);
@@ -217,6 +334,23 @@ public final class CoverPush {
                 } finally {
                     android.os.Trace.endSection();
                 }
+                if (HyperLightCompat.enabled()) {
+                    try {
+                        int print = artPrint(art);
+                        boolean card = Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD;
+                        float bias = Settings.BIAS.get();
+                        String compatKey = compatKeyFor(print, w, h, bias, card);
+                        if (hasValidCompatBitmaps(compatKey, card)) {
+                            Main.main().post(HyperLightCompat::onCoverUpdated);
+                        } else {
+                            Bitmap cFull = composeWallpaper(src, w, h, bias);
+                            Bitmap cFrost = card ? null : CoverCompose.frostedFor(src, w, h, bias);
+                            setCompatBitmaps(cFull, cFrost, compatKey, print);
+                        }
+                    } catch (Throwable t) {
+                        Xp.w(Main.TAG + "compat cover compose failed: " + t);
+                    }
+                }
                 Xp.log(Main.TAG + "pushart " + w + "x" + h + " bias=" + Settings.BIAS.get() + " as a "
                         + src.getWidth() + "x" + src.getHeight() + " source, sent in "
                         + (sent - t0) + "ms, own copy " + (reused ? "reused" : "composed") + " in "
@@ -303,8 +437,22 @@ public final class CoverPush {
                 + (android.os.SystemClock.uptimeMillis() - tc) + "ms");
         PaletteThrottle.INSTANCE.retriggerSoon(PALETTE_AFTER_PUSH_MS);
 
-        // On the video path `full` went to the view above, which owns it now.
-        if (!Main.sVideoWallpaper) full.recycle();
+        boolean compatKept = false;
+        if (!Main.sVideoWallpaper && HyperLightCompat.enabled()) {
+            try {
+                int print = artPrint(art);
+                boolean card = Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD;
+                float bias = Settings.BIAS.get();
+                String compatKey = compatKeyFor(print, w, h, bias, card);
+                Bitmap cFrost = card ? null : CoverCompose.frostedFor(art, w, h, bias);
+                setCompatBitmaps(full, cFrost, compatKey, print);
+                compatKept = true;
+            } catch (Throwable t) {
+                Xp.w(Main.TAG + "compat cover frosted failed: " + t);
+            }
+        }
+        // On the video path `full` went to the view above, which owns it now; compat also keeps it.
+        if (!Main.sVideoWallpaper && !compatKept) full.recycle();
     }
 
     /**
@@ -340,11 +488,17 @@ public final class CoverPush {
             public void run() {
                 try {
                     if (!on) {
+                        Main.sVideoCoverBlurred = false;
+                        if (HyperLightCompat.active()) {
+                            if (Main.sCover != null) dropVideoCover();
+                            HyperLightCompat.onCoverUpdated();
+                            Xp.log(Main.TAG + "video cover off (hyperlight compat)");
+                            return;
+                        }
                         // Keep the wallpaper's cut-out subject hidden until the fade ends.
                         // Restoring it while the fade waits for the wallpaper reload draws it
                         // in front of the still-opaque album cover.
                         armCoverFadeOut();
-                        Main.sVideoCoverBlurred = false;
                         Xp.log(Main.TAG + "video cover off");
                         return;
                     }
@@ -404,8 +558,9 @@ public final class CoverPush {
                     // desktop) never moves: the old bitmaps are given back on a timer all the
                     // same, and the first frame after the wake drew the recycled layer 0 - a
                     // SystemUI crash. Hidden, there is nothing to fade, so the new one just goes on.
-                    boolean swap = !isNew && artChanged && sCoverFadingOut == null
-                            && sCoverFadeWaitMs <= 0 && iv.getAlpha() > 0f && iv.isShown()
+                    boolean swap = !HyperLightCompat.active() && !isNew && artChanged
+                            && sCoverFadingOut == null && sCoverFadeWaitMs <= 0
+                            && iv.getAlpha() > 0f && iv.isShown()
                             && oldShown != null && !oldShown.isRecycled();
                     if (swap) {
                         armCoverSwap(iv, oldShown, target, oldSharp, oldBlur, full, frosted);
@@ -417,14 +572,15 @@ public final class CoverPush {
                     // The video's own cut-out subject is a second TextureView in the FOREGROUND
                     // layer, i.e. in front of the clock. Left alone it floats over the cover
                     // exactly the way deducted_image_view did on the image path.
-                    Main.setDepthHidden(true);
+                    if (!HyperLightCompat.active()) Main.setDepthHidden(true);
                     guardVideoCover(iv);
 
-                    // Fade in to bridge FastPlayer's first frame render (~120-150ms), so the
-                    // background and the card's blur do not change on two different frames. OWED
-                    // rather than started - see sCoverFadeWaitMs: this runs on a posted main
-                    // thread task, and the cover is very often not on screen yet when it does.
-                    if (isNew || sCoverFadingOut == iv || (iv.getAlpha() <= 0f && !swap)) {
+                    if (HyperLightCompat.active()) {
+                        sCoverFadeWaitMs = 0L;
+                        iv.animate().cancel();
+                        iv.setAlpha(0f);
+                        iv.setVisibility(View.INVISIBLE);
+                    } else if (isNew || sCoverFadingOut == iv || (iv.getAlpha() <= 0f && !swap)) {
                         // A fade-out still in flight is cancelled rather than left to fight this
                         // one: it would drive the alpha back down as this drives it up. Reaching
                         // here mid-fade-out means the user put the cover back before it was gone.
@@ -432,6 +588,9 @@ public final class CoverPush {
                         sCoverFadingOut = null;
                         iv.setAlpha(0f);
                         armCoverFade();
+                    }
+                    if (HyperLightCompat.enabled()) {
+                        HyperLightCompat.onCoverUpdated();
                     }
                     Xp.log(Main.TAG + "video cover shown " + Main.sScreenW + "x" + Main.sScreenH
                             + " bias=" + Settings.BIAS.get() + (isNew ? " (new view)" : "")
@@ -474,8 +633,11 @@ public final class CoverPush {
                                         if (Main.sVideoCoverBlurred && Main.sCover == iv
                                                 && Main.sCoverBitmap == sharp) {
                                             Main.sCoverBlurBitmap = f;
-                                            applyVideoCoverCrossfade(iv, sharp, f, true);
-                                        } else if (f != null) {
+                                            applyVideoCoverCrossfade(iv, sharp, f, true, false);
+                                            if (HyperLightCompat.enabled()) {
+                                                HyperLightCompat.onCoverUpdated();
+                                            }
+                                        } else if (f != null && !HyperLightCompat.holdsCompatBitmap(f)) {
                                             f.recycle();
                                         }
                                     }
@@ -489,12 +651,16 @@ public final class CoverPush {
                 }
                 Bitmap from = blur ? sharp : (frosted != null ? frosted : sharp);
                 Bitmap to = blur ? (frosted != null ? frosted : sharp) : sharp;
-                applyVideoCoverCrossfade(iv, from, to, blur);
+                applyVideoCoverCrossfade(iv, from, to, blur, false);
+                if (HyperLightCompat.enabled()) {
+                    HyperLightCompat.onCoverUpdated();
+                }
             }
         });
     }
 
-    private static void applyVideoCoverCrossfade(ImageView iv, Bitmap from, Bitmap to, boolean blur) {
+    private static void applyVideoCoverCrossfade(ImageView iv, Bitmap from, Bitmap to,
+                                                 boolean blur, boolean trackSwap) {
         if (iv == null || from == null || to == null || from == to || from.isRecycled() || to.isRecycled()) {
             if (iv != null && to != null && !to.isRecycled()) iv.setImageBitmap(to);
             return;
@@ -510,10 +676,12 @@ public final class CoverPush {
             iv.setImageDrawable(td);
             int dur = Math.max(150, Math.min(500, (int) coverFadeMs()));
             td.startTransition(dur);
+            if (trackSwap) startVideoCoverBlur(iv, dur, 6f);
             Xp.log(Main.TAG + "video cover crossfading to " + (blur ? "blurred" : "sharp")
                     + " over " + dur + "ms");
         } catch (Throwable t) {
             Xp.w(Main.TAG + "video cover blur crossfade failed: " + t);
+            clearVideoCoverBlur(iv);
             iv.setImageBitmap(to);
         }
     }
@@ -551,6 +719,19 @@ public final class CoverPush {
                     hideVideoSurfaces();
                     return true;
                 }
+                if (HyperLightCompat.active()) {
+                    // Unlocked notification centre renders the backdrop in HyperLightBackdrop
+                    // below NotificationShadeWindowView; keep the in-tree video cover hidden.
+                    sCoverFadeWaitMs = 0L;
+                    sCoverFadeWaiting = false;
+                    sOwedSwap = null;
+                    sCoverFadingOut = null;
+                    cover.animate().cancel();
+                    clearVideoCoverBlur(cover);
+                    cover.setAlpha(0f);
+                    if (cover.getVisibility() != View.INVISIBLE) cover.setVisibility(View.INVISIBLE);
+                    return true;
+                }
                 if (sCoverFadingOut == cover) {
                     // On the way out. Cover mode is already off, so the rule below would hide
                     // this view on this very frame - and it is the only thing still over the
@@ -583,6 +764,7 @@ public final class CoverPush {
                 if (cover.getVisibility() != want) cover.setVisibility(want);
                 if (asleep && cover.getAlpha() > 0f) {
                     cover.animate().cancel();
+                    clearVideoCoverBlur(cover);
                     cover.setAlpha(0f);
                     if (sCoverFadeWaitMs <= 0) sCoverFadeWaitMs = coverFadeMs();
                 }
@@ -599,6 +781,7 @@ public final class CoverPush {
                     // "there is no fade-in at all" report. Cancel it and owe it again instead, so
                     // whichever frame the cover comes back on is the one it fades in on.
                     cover.animate().cancel();
+                    clearVideoCoverBlur(cover);
                     cover.setAlpha(0f);
                     if (sCoverFadeWaitMs <= 0) sCoverFadeWaitMs = coverFadeMs();
                 }
@@ -818,6 +1001,59 @@ public final class CoverPush {
         }
     }
 
+    private static ValueAnimator sCoverBlurAnim;
+
+    private static void applyVideoCoverTransitionBlur(View v, float t, float peakDp) {
+        if (v == null) return;
+        float density = v.getResources().getDisplayMetrics().density;
+        float r = (peakDp <= 0f || density <= 0f || t <= 0f || t >= 1f)
+                ? 0f : (float) (peakDp * density * Math.sin(Math.PI * t));
+        try {
+            v.setRenderEffect(r >= 0.5f
+                    ? RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP)
+                    : null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void clearVideoCoverBlur(View v) {
+        ValueAnimator running = sCoverBlurAnim;
+        sCoverBlurAnim = null;
+        if (running != null) running.cancel();
+        if (v != null) {
+            try {
+                v.setRenderEffect(null);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void startVideoCoverBlur(final View v, long durMs, final float peakDp) {
+        clearVideoCoverBlur(v);
+        if (!Settings.WALLPAPER_TRANSITION_BLUR.on() || peakDp <= 0f || v == null || durMs <= 0L) {
+            return;
+        }
+        ValueAnimator anim = Gen.anim(ValueAnimator.ofFloat(0f, 1f));
+        anim.setDuration(durMs);
+        anim.setInterpolator(new LinearInterpolator());
+        anim.addUpdateListener(a -> applyVideoCoverTransitionBlur(v, (Float) a.getAnimatedValue(), peakDp));
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (sCoverBlurAnim == animation) sCoverBlurAnim = null;
+                applyVideoCoverTransitionBlur(v, 1f, 0f);
+            }
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                if (sCoverBlurAnim == animation) sCoverBlurAnim = null;
+                applyVideoCoverTransitionBlur(v, 1f, 0f);
+            }
+        });
+        sCoverBlurAnim = anim;
+        anim.start();
+    }
+
     /** Starts the owed fade, if the cover is on screen for it. See sCoverFadeWaitMs. */
     private static void startCoverFade(final View cover) {
         long ms = sCoverFadeWaitMs;
@@ -833,6 +1069,7 @@ public final class CoverPush {
                 .setDuration(ms)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator())
                 .start();
+        startVideoCoverBlur(cover, ms, 10f);
         Xp.log(Main.TAG + "video cover fading in over " + ms + "ms, alpha "
                 + Main.r2(cover.getAlpha()) + " -> 1");
     }
@@ -964,6 +1201,7 @@ public final class CoverPush {
                 .setInterpolator(new android.view.animation.DecelerateInterpolator())
                 .withEndAction(() -> onCoverFadeOutEnd(iv))
                 .start();
+        startVideoCoverBlur(iv, ms, 10f);
         Xp.log(Main.TAG + "video cover fading out over " + ms + "ms");
     }
 
@@ -985,6 +1223,7 @@ public final class CoverPush {
      * which case the next cover is already hiding it again.
      */
     private static void dropVideoCover() {
+        clearVideoCoverBlur(Main.sCover);
         Main.detachCover();
         if (!Main.sCoverMode) Main.setDepthHidden(false);
     }
@@ -993,7 +1232,10 @@ public final class CoverPush {
     public static volatile Runnable sOwedSwap;
 
     private static void recycleUnless(Bitmap b, Bitmap keep1, Bitmap keep2) {
-        if (b != null && b != keep1 && b != keep2 && !b.isRecycled()) b.recycle();
+        if (b != null && b != keep1 && b != keep2 && !b.isRecycled()
+                && !HyperLightCompat.holdsCompatBitmap(b)) {
+            b.recycle();
+        }
     }
 
     /**
@@ -1036,7 +1278,7 @@ public final class CoverPush {
             if (Main.sCover != iv || from.isRecycled() || to.isRecycled()) {
                 if (!to.isRecycled()) iv.setImageBitmap(to);
             } else {
-                applyVideoCoverCrossfade(iv, from, to, Main.sVideoCoverBlurred);
+                applyVideoCoverCrossfade(iv, from, to, Main.sVideoCoverBlurred, true);
             }
             final long dur = Math.max(150, Math.min(500, coverFadeMs())) + 100L;
             Gen.postDelayedOn(iv, () -> {
@@ -1193,7 +1435,7 @@ public final class CoverPush {
         out.putExtra("shared", sSharedLock);
         // For a shared still: the wallpaper process's own reading of the keyguard was measured
         // false with the phone locked, and its engine is only told at the next lock.
-        if (sSharedLock) out.putExtra("locked", Main.keyguardShowing());
+        if (sSharedLock) out.putExtra("locked", Main.realKeyguardLocked());
         return out;
     }
 
@@ -1211,9 +1453,16 @@ public final class CoverPush {
     public static void pushFadeMs(Context ctx) {
         if (ctx == null) return;
         ProbeGuard.send(ctx, wallpaperIntent("fadems")
-                .putExtra("v", (int) Main.fadeMsFor(Settings.SPRING.get())));
+                .putExtra("v", (int) Main.fadeMsFor(Settings.SPRING.get()))
+                .putExtra("fadeblur", Settings.WALLPAPER_TRANSITION_BLUR.on()));
         Xp.log(Main.TAG + "wallpaper fade = " + Main.fadeMsFor(Settings.SPRING.get()) + "ms for response "
                 + Settings.SPRING.get());
+    }
+
+    public static void pushFadeBlur(Context ctx) {
+        if (ctx == null) return;
+        ProbeGuard.send(ctx, wallpaperIntent("fadeblur")
+                .putExtra("on", Settings.WALLPAPER_TRANSITION_BLUR.on()));
     }
 
     /** Asks the wallpaper process to re-upload the art it already has on disk. */
@@ -1410,7 +1659,7 @@ public final class CoverPush {
             @Override
             public void run() {
                 sPrePending = false;
-                if (!precomposeWanted() || !Main.keyguardShowing()) return;
+                if (!precomposeWanted() || !Main.realKeyguardLocked()) return;
                 android.os.Trace.beginSection("MC push.precompose");
                 try {
                     // The session's own bitmap only: the card lags a track change and can still
@@ -1481,6 +1730,7 @@ public final class CoverPush {
             out.putExtra("cardmode", card);
             LockLyrics.putBlurOn(out);
             out.putExtra("fade", Settings.FADE_WALLPAPER.on() && Main.sScreenOn);
+            out.putExtra("fadeblur", Settings.WALLPAPER_TRANSITION_BLUR.on());
             out.putExtra("prekey", key);
             ProbeGuard.send(ctx, out);
             Xp.log(Main.TAG + "pushart: the kept cover asked for from the tap");

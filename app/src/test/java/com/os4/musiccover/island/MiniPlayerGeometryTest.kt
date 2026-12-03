@@ -48,4 +48,48 @@ class MiniPlayerGeometryTest {
         assertEquals(129f, backBottom)
     }
 
+    @Test fun compatBottomReserveTakesAtLeastFortyEightDpOrInsetPlusTwentyFourDp() {
+        assertEquals(144f, MiniPlayerGeometry.compatBottomReservePx(0, 3f), 1e-4f)
+        assertEquals(162f, MiniPlayerGeometry.compatBottomReservePx(90, 3f), 1e-4f)
+    }
+
+    @Test fun compatPillTouchRectYieldsBottomDismissBandAndTightensSlop() {
+        val density = 3f
+        val clipped = MiniPlayerGeometry.compatPillTouchRect(
+            pillLeft = 200f,
+            pillTop = 2160f,
+            pillWidth = 400f,
+            pillHeight = 140f,
+            hostBottomOnScreen = 2400f,
+            navBottomInsetPx = 72,
+            density = density,
+        )
+        assertEquals(182f, clipped[0], 1e-4f)
+        assertEquals(2130f, clipped[1], 1e-4f)
+        assertEquals(618f, clipped[2], 1e-4f)
+        assertEquals(2256f, clipped[3], 1e-4f)
+
+        val lifted = MiniPlayerGeometry.compatPillTouchRect(
+            pillLeft = 200f,
+            pillTop = 2000f,
+            pillWidth = 400f,
+            pillHeight = 140f,
+            hostBottomOnScreen = 2400f,
+            navBottomInsetPx = 72,
+            density = density,
+        )
+        assertEquals(2140f, lifted[3], 1e-4f)
+
+        val ultraLow = MiniPlayerGeometry.compatPillTouchRect(
+            pillLeft = 200f,
+            pillTop = 2240f,
+            pillWidth = 400f,
+            pillHeight = 140f,
+            hostBottomOnScreen = 2400f,
+            navBottomInsetPx = 72,
+            density = density,
+        )
+        assertEquals(2317f, ultraLow[3], 1e-4f)
+    }
+
 }

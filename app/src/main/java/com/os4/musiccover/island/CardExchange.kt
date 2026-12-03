@@ -1,6 +1,7 @@
 package com.os4.musiccover.island
 
 import com.os4.musiccover.cover.CoverMorphMotion
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Main
 import com.os4.musiccover.Gen
 import com.os4.musiccover.Xp
@@ -159,6 +160,7 @@ internal class CardExchange(
         val pill = views.player?.takeIf { it.visibility == View.VISIBLE } ?: return false
         val inPill = rowState.selectedIsland == up
         if (!inPill && rowState.smallKey != up) return false
+        if (HyperLightCompat.active()) stackHost.scrollStackToTopForCompat()
         swapMotion.endSwap()
         rowHost.endRow()
         rowHost.resetIslandDrag()

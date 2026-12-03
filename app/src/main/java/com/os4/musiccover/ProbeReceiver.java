@@ -942,11 +942,14 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
             Xp.log(Main.TAG + "tap: toggle=" + Settings.TAP_TOGGLE.on()
                     + " suppressed=" + Main.sTapSuppressed
                     + " bouncer=" + Main.bouncerUp()
-                    + " wallpaperFade=" + Settings.FADE_WALLPAPER.on());
+                    + " wallpaperFade=" + Settings.FADE_WALLPAPER.on()
+                    + " wallpaperBlurFade=" + Settings.WALLPAPER_TRANSITION_BLUR.on());
         } else if ("verbose".equals(op)) {
             Main.sVerbose = i.getBooleanExtra("on", !Main.sVerbose);
             LockLyrics.verbose = Main.sVerbose;
             Xp.log(Main.TAG + "verbose=" + Main.sVerbose);
+        } else if ("hlcompat".equals(op)) {
+            setResultData(HyperLightCompat.describe());
         } else {
             return false;
         }

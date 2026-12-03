@@ -1,9 +1,11 @@
 package com.os4.musiccover.island
 import com.os4.musiccover.cover.CoverMorphMotion
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Main
 import com.os4.musiccover.Settings
 import com.os4.musiccover.Gen
 import com.os4.musiccover.Xp
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.os.SystemClock
@@ -97,6 +99,9 @@ internal class MiniCardMorph(
     private class Saved(v: View) {
         val visibility = v.visibility
         val transitionAlpha = v.transitionAlpha
+        val translationZ = v.translationZ
+        val ambientShadow = v.outlineAmbientShadowColor
+        val spotShadow = v.outlineSpotShadowColor
         val outline: ViewOutlineProvider? = v.outlineProvider
         val clip = v.clipToOutline
     }
@@ -583,6 +588,16 @@ internal class MiniCardMorph(
         clipR = radius / s
         // Still leaving, not cut: the row is whole where it stands.
         if (lift >= 1f) {
+            if (HyperLightCompat.active()) {
+                val targetZ = max(saved.translationZ, 16f * header.resources.displayMetrics.density)
+                if (header.translationZ != targetZ) header.translationZ = targetZ
+                if (header.outlineAmbientShadowColor != Color.TRANSPARENT) {
+                    header.outlineAmbientShadowColor = Color.TRANSPARENT
+                }
+                if (header.outlineSpotShadowColor != Color.TRANSPARENT) {
+                    header.outlineSpotShadowColor = Color.TRANSPARENT
+                }
+            }
             if (header.outlineProvider !== clipOutline) header.outlineProvider = clipOutline
             if (!header.clipToOutline) header.clipToOutline = true
             header.invalidateOutline()
@@ -821,6 +836,9 @@ internal class MiniCardMorph(
             if (piece.paired && piece.text) piece.native?.transitionAlpha = piece.nativeTransitionAlpha
         }
         header.setAnimationMatrix(null)
+        header.translationZ = saved.translationZ
+        header.outlineAmbientShadowColor = saved.ambientShadow
+        header.outlineSpotShadowColor = saved.spotShadow
         if (header.outlineProvider === clipOutline) header.outlineProvider = saved.outline
         header.clipToOutline = saved.clip
         header.transitionAlpha = saved.transitionAlpha

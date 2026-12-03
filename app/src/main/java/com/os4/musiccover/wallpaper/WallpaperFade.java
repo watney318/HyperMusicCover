@@ -3,12 +3,20 @@ package com.os4.musiccover.wallpaper;
 import com.os4.musiccover.Gen;
 import com.os4.musiccover.WallpaperProbe;
 import com.os4.musiccover.Xp;
+import com.os4.musiccover.cover.CoverCompose;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.opengl.EGL14;
+import android.opengl.EGLContext;
 import android.opengl.GLES20;
+import android.opengl.GLUtils;
 import android.os.SystemClock;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import io.github.libxposed.api.XposedInterface;
 
 /**
  * The cross-fade between two lock pictures: the GPU fade drawn in the OEM's own GL pass, the CPU
@@ -23,6 +31,22 @@ import android.os.SystemClock;
 public final class WallpaperFade {
 
     private WallpaperFade() {
+    }
+
+    public static final float ENTER_EXIT_BLUR_DP = 10f;
+    public static final float TRACK_SWAP_BLUR_DP = 6f;
+    public static volatile boolean sBlurGlBroken;
+
+    public static float midpointBlurRadiusPx(float t, float peakDp, float density) {
+        if (peakDp <= 0f || density <= 0f || t <= 0f || t >= 1f) return 0f;
+        float r = (float) (peakDp * density * Math.sin(Math.PI * t));
+        return r < 0.5f ? 0f : r;
+    }
+
+    public static float midpointBlurMix(float t) {
+        if (t <= 0f || t >= 1f) return 0f;
+        float s = Math.min(1f, (float) (Math.sin(Math.PI * t) * 2.5));
+        return s * s * (3f - 2f * s);
     }
 
     /** The darkening the lock screen's real wallpaper is drawn with: the desktop's, once known. */
@@ -81,6 +105,7 @@ public final class WallpaperFade {
          */
         public final Bitmap dest;
         final long durMs;
+        public final float peakBlurDp;
         final Runnable done;
         /** The fade this one reversed, whose texture of `from` it takes over. GL thread clears it. */
         volatile GpuFade inherit;
@@ -99,13 +124,14 @@ public final class WallpaperFade {
         boolean swapPosted;
 
         GpuFade(Bitmap from, Bitmap to, float a0, float a1, Bitmap dest, long durMs,
-                Runnable done) {
+                float peakBlurDp, Runnable done) {
             this.from = from;
             this.to = to;
             this.a0 = a0;
             this.a1 = a1;
             this.dest = dest;
             this.durMs = durMs;
+            this.peakBlurDp = peakBlurDp;
             this.done = done;
         }
 
@@ -148,11 +174,16 @@ public final class WallpaperFade {
      * transition. The clock is springing to its own curve over in SystemUI and cannot wait.
      */
     public static void startFade(final Bitmap from, final Bitmap to, final Runnable done) {
-        startFade(from, to, done, WallpaperProbe.sFadeMs);
+        startFade(from, to, done, WallpaperProbe.sFadeMs, 0f);
     }
 
     public static void startFade(final Bitmap from, final Bitmap to, final Runnable done,
                                   final long durMs) {
+        startFade(from, to, done, durMs, 0f);
+    }
+
+    public static void startFade(final Bitmap from, final Bitmap to, final Runnable done,
+                                  final long durMs, final float peakBlurDp) {
         final Context ctx = WallpaperProbe.sCtx;
         if (ctx == null || from == null || to == null || from.isRecycled() || to.isRecycled()
                 || from.getWidth() != to.getWidth() || from.getHeight() != to.getHeight()) {
@@ -170,7 +201,7 @@ public final class WallpaperFade {
             return;
         }
         if (gpuFadeUsable()) {
-            startGpuFade(from, to, done, durMs);
+            startGpuFade(from, to, done, durMs, peakBlurDp);
             return;
         }
         cancelAll();
@@ -238,7 +269,7 @@ public final class WallpaperFade {
                     return;
                 }
                 long b0 = SystemClock.uptimeMillis();
-                blendInto(dst, from, to, e);
+                blendInto(dst, from, to, e, Math.min(1f, Math.max(0f, t)), peakBlurDp);
                 spent[0] += SystemClock.uptimeMillis() - b0;
                 spent[1]++;
                 synchronized (WallpaperProbe.FADE_LOCK) {
@@ -392,7 +423,8 @@ public final class WallpaperFade {
         }
     }
 
-    private static void startGpuFade(Bitmap from, Bitmap to, Runnable done, long durMs) {
+    private static void startGpuFade(Bitmap from, Bitmap to, Runnable done,
+                                     long durMs, float peakBlurDp) {
         boostForFade(true);
         // A CPU fade still running owns sFade; stop it before the texture changes hands. A GPU
         // fade overtaken by this one simply stops too, without running its completion - the
@@ -413,7 +445,8 @@ public final class WallpaperFade {
                 // Both pictures are already on the GPU, so this runs the same pair backwards
                 // from the alpha on screen right now, and uploads nothing to do it.
                 float target = old.a1 >= 0.5f ? 0f : 1f;
-                f = new GpuFade(old.from, old.to, a, target, to, durMs, done);
+                f = new GpuFade(old.from, old.to, a, target, to, durMs,
+                        Math.max(peakBlurDp, old.peakBlurDp), done);
                 f.inherit = old;
                 f.armed = old.armed;
                 f.t0 = old.armed ? SystemClock.uptimeMillis() : 0L;
@@ -433,10 +466,10 @@ public final class WallpaperFade {
                         && near.getHeight() == to.getHeight()) {
                     from = near;
                 }
-                f = startFreshGpuFade(from, to, done, durMs);
+                f = startFreshGpuFade(from, to, done, durMs, peakBlurDp);
             }
         } else {
-            f = startFreshGpuFade(from, to, done, durMs);
+            f = startFreshGpuFade(from, to, done, durMs, peakBlurDp);
         }
         android.view.Choreographer.FrameCallback loop =
                 new android.view.Choreographer.FrameCallback() {
@@ -466,8 +499,9 @@ public final class WallpaperFade {
     }
 
     /** A fade from `from` to `to` from the start: one reload uploads `to` underneath. */
-    private static GpuFade startFreshGpuFade(Bitmap from, Bitmap to, Runnable done, long durMs) {
-        GpuFade f = new GpuFade(from, to, 1f, 0f, to, durMs, done);
+    private static GpuFade startFreshGpuFade(Bitmap from, Bitmap to, Runnable done,
+                                             long durMs, float peakBlurDp) {
+        GpuFade f = new GpuFade(from, to, 1f, 0f, to, durMs, peakBlurDp, done);
         WallpaperProbe.sUploadOverride = to;
         WallpaperProbe.sGpuFade = f;
         WallpaperEngines.reloadEngine(WallpaperEngines.lockEngine(), true);
@@ -739,11 +773,463 @@ public final class WallpaperFade {
         return true;
     }
 
-    /** One frame of the crossfade. Both sources are already exactly dst's size. */
-    private static void blendInto(Bitmap dst, Bitmap from, Bitmap to, float t) {
+    /** One frame of the crossfade with optional soft Gaussian midpoint blur. */
+    private static void blendInto(Bitmap dst, Bitmap from, Bitmap to, float t,
+                                  float rawT, float peakBlurDp) {
         Canvas cv = new Canvas(dst);
         cv.drawBitmap(from, 0f, 0f, null);
         sFadePaint.setAlpha(Math.round(255f * (t < 0f ? 0f : t > 1f ? 1f : t)));
         cv.drawBitmap(to, 0f, 0f, sFadePaint);
+        if (peakBlurDp <= 0f) return;
+        float density = WallpaperProbe.sCtx == null ? 3f
+                : WallpaperProbe.sCtx.getResources().getDisplayMetrics().density;
+        float blurPx = midpointBlurRadiusPx(rawT, peakBlurDp, density);
+        float blurMix = midpointBlurMix(rawT);
+        if (blurPx < 1f || blurMix <= 0.01f) return;
+        try {
+            float div = Math.max(2f, Math.min(8f, blurPx / 3f));
+            int smallW = Math.max(64, Math.min(dst.getWidth() / 4, Math.round(dst.getWidth() / div)));
+            Bitmap blurred = CoverCompose.blur(dst, smallW, 2, 1);
+            if (blurred != null && !blurred.isRecycled()) {
+                sFadePaint.setAlpha(Math.round(255f * blurMix));
+                cv.drawBitmap(blurred, null,
+                        new android.graphics.Rect(0, 0, dst.getWidth(), dst.getHeight()), sFadePaint);
+                if (blurred != dst) blurred.recycle();
+            }
+        } catch (Throwable ignored) {
+        }
     }
+
+    // ------------------------------------------------------------------ GPU blurred transition
+
+    private static final int BLUR_ATTR = 7;
+    private static EGLContext sBlurCtx;
+    private static int sBlurProgMix, sBlurProgGauss, sBlurProgFinal;
+    private static int sBlurFromTex, sBlurToTex;
+    private static Bitmap sBlurFromBmp, sBlurToBmp;
+    private static int sBlurFullW, sBlurFullH, sBlurSmallW, sBlurSmallH;
+    private static int sBlurFullTex, sBlurFullFbo;
+    private static final int[] sBlurSmallTex = new int[2], sBlurSmallFbo = new int[2];
+    private static FloatBuffer sBlurQuad;
+    private static boolean sBlurBuffersLive;
+
+    /** Releases GPU blur buffers on the GL thread once no blurred fade is running. */
+    public static void releaseBlurIfIdle() {
+        if (!sBlurBuffersLive) return;
+        EGLContext ctx = EGL14.eglGetCurrentContext();
+        releaseBlurGl(ctx);
+    }
+
+    /** Clears GL blur state on generation retirement without touching foreign GL contexts. */
+    public static void retireGl() {
+        EGLContext ctx = EGL14.eglGetCurrentContext();
+        if (sBlurCtx != null && sBlurCtx.equals(ctx)) {
+            releaseBlurGl(ctx);
+        } else {
+            forgetBlurGl();
+        }
+    }
+
+    public static Object drawBlurredGpuFadeFrame(XposedInterface.Chain chain, GpuFade f)
+            throws Throwable {
+        Object renderer = chain.getThisObject();
+        EGLContext ctx = EGL14.eglGetCurrentContext();
+        long now = SystemClock.uptimeMillis();
+        if (f.armed && f.t0 == 0L) f.t0 = now;
+        long el = f.t0 == 0L ? 0L : now - f.t0;
+        float t = !f.armed || f.t0 == 0L ? 0f : Math.min(1f, el / (float) Math.max(1L, f.durMs));
+        float density = WallpaperProbe.sCtx == null ? 3f
+                : WallpaperProbe.sCtx.getResources().getDisplayMetrics().density;
+        float blurPx = midpointBlurRadiusPx(t, f.peakBlurDp, density);
+        float blurMix = midpointBlurMix(t);
+
+        if (!f.armed || el >= f.durMs || blurPx < 0.5f || blurMix <= 0.001f
+                || f.from.isRecycled() || f.to.isRecycled()
+                || (f.a0 >= 0.5f && f.a1 < 0.5f && WallpaperVideo.fadeOverlay() != 0)) {
+            Object r = chain.proceed();
+            drawGpuFade(renderer, f);
+            if (f.finished) releaseBlurGl(ctx);
+            return r;
+        }
+
+        Object prog;
+        Object wp;
+        int oemTex;
+        boolean darkUnder = false, darkOver = false;
+        int origDarken = 0;
+        boolean darkenChanged = false;
+        try {
+            prog = Xp.getObjectField(Xp.getObjectField(renderer, "mAnimator"), "mProgram");
+            if (prog == null || prog.getClass() != WallpaperProbe.sPlainProgram) {
+                Xp.log(WallpaperProbe.TAG + "blur gpu fade dropped: program is "
+                        + (prog == null ? "null" : prog.getClass().getSimpleName()));
+                abortGpuFade(f);
+                releaseBlurGl(ctx);
+                return chain.proceed();
+            }
+            wp = Xp.getObjectField(prog, "mAnimImageGLWallpaper");
+            oemTex = ((Integer) Xp.getObjectField(wp, "mTextureId")).intValue();
+
+            if (WallpaperProbe.sOemDarkenKnown && origDarken() && !WallpaperProbe.sDarkenBroken) {
+                darkUnder = !WallpaperProbe.sTexShowsCover;
+                darkOver = f.from == WallpaperProbe.sOrig;
+                origDarken = ((Integer) Xp.getObjectField(prog, "mDarken")).intValue();
+            }
+            float fromMul = darkOver ? 0.9f : 1f;
+            float toMul = darkUnder ? 0.9f : 1f;
+            float alpha = f.alphaAt(now);
+
+            renderBlurComposite(ctx, f.from, f.to, alpha, fromMul, toMul, blurPx, blurMix);
+
+            if (origDarken != 0) {
+                Xp.setObjectField(prog, "mDarken", 0);
+                darkenChanged = true;
+            }
+            Xp.setObjectField(wp, "mTextureId", sBlurFullTex);
+        } catch (Throwable tErr) {
+            sBlurGlBroken = true;
+            Xp.w(WallpaperProbe.TAG + "blur gpu fade failed, falling back to plain fade: " + tErr);
+            releaseBlurGl(ctx);
+            Object r = chain.proceed();
+            drawGpuFade(renderer, f);
+            return r;
+        }
+
+        try {
+            Object r = chain.proceed();
+            f.frames++;
+            return r;
+        } finally {
+            try {
+                Xp.setObjectField(wp, "mTextureId", oemTex);
+            } catch (Throwable ignored) {
+            }
+            if (darkenChanged) {
+                try {
+                    Xp.setObjectField(prog, "mDarken", origDarken);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void renderBlurComposite(EGLContext ctx, Bitmap from, Bitmap to, float alpha,
+                                            float fromMul, float toMul,
+                                            float blurPx, float blurMix) {
+        if (!ctx.equals(sBlurCtx)) {
+            forgetBlurGl();
+            sBlurCtx = ctx;
+            sBlurProgMix = blurProgram(BLUR_VS, FS_BLUR_MIX);
+            sBlurProgGauss = blurProgram(BLUR_VS, FS_BLUR_GAUSS);
+            sBlurProgFinal = blurProgram(BLUR_VS, FS_BLUR_FINAL);
+            if (sBlurQuad == null) {
+                sBlurQuad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder())
+                        .asFloatBuffer();
+                sBlurQuad.put(new float[]{-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f}).position(0);
+            }
+        }
+        int fullW = Math.max(1, to.getWidth());
+        int fullH = Math.max(1, to.getHeight());
+        if (fullW != sBlurFullW || fullH != sBlurFullH || sBlurFullTex == 0) {
+            makeBlurTargets(fullW, fullH);
+        }
+        if (sBlurFromTex == 0 || sBlurFromBmp != from) {
+            sBlurFromTex = uploadBitmapTexture(sBlurFromTex, from);
+            sBlurFromBmp = from;
+        }
+        if (sBlurToTex == 0 || sBlurToBmp != to) {
+            sBlurToTex = uploadBitmapTexture(sBlurToTex, to);
+            sBlurToBmp = to;
+        }
+        sBlurBuffersLive = true;
+
+        int[] i1 = new int[1];
+        int[] vp = new int[4];
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, i1, 0);
+        int oldFbo = i1[0];
+        GLES20.glGetIntegerv(GLES20.GL_CURRENT_PROGRAM, i1, 0);
+        int oldProg = i1[0];
+        GLES20.glGetIntegerv(GLES20.GL_ARRAY_BUFFER_BINDING, i1, 0);
+        int oldBuf = i1[0];
+        GLES20.glGetIntegerv(GLES20.GL_ACTIVE_TEXTURE, i1, 0);
+        int oldUnit = i1[0];
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0);
+        boolean blend = GLES20.glIsEnabled(GLES20.GL_BLEND);
+        boolean scissor = GLES20.glIsEnabled(GLES20.GL_SCISSOR_TEST);
+        boolean depth = GLES20.glIsEnabled(GLES20.GL_DEPTH_TEST);
+        boolean cull = GLES20.glIsEnabled(GLES20.GL_CULL_FACE);
+
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDisable(GLES20.GL_CULL_FACE);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        GLES20.glVertexAttribPointer(BLUR_ATTR, 2, GLES20.GL_FLOAT, false, 0, sBlurQuad);
+        GLES20.glEnableVertexAttribArray(BLUR_ATTR);
+
+        try {
+            // 1. Blended transition frame downsampled to 1/4 res into small[0].
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sBlurSmallFbo[0]);
+            GLES20.glViewport(0, 0, sBlurSmallW, sBlurSmallH);
+            GLES20.glUseProgram(sBlurProgMix);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sBlurFromTex);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(sBlurProgMix, "uFrom"), 0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sBlurToTex);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(sBlurProgMix, "uTo"), 1);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sBlurProgMix, "uAlpha"), alpha);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sBlurProgMix, "uFromMul"), fromMul);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sBlurProgMix, "uToMul"), toMul);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+
+            // 2. Separable 9-tap Gaussian blur H -> small[1], V -> small[0].
+            float stepSmall = Math.max(0.25f, blurPx * 0.25f / 4.0f);
+            GLES20.glUseProgram(sBlurProgGauss);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(sBlurProgGauss, "uTex"), 0);
+            int stepLoc = GLES20.glGetUniformLocation(sBlurProgGauss, "uStep");
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sBlurSmallFbo[1]);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sBlurSmallTex[0]);
+            GLES20.glUniform2f(stepLoc, stepSmall / sBlurSmallW, 0f);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sBlurSmallFbo[0]);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sBlurSmallTex[1]);
+            GLES20.glUniform2f(stepLoc, 0f, stepSmall / sBlurSmallH);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+
+            // 3. Full-res sharp mix blended smoothly with blurred small[0] into fullFbo.
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sBlurFullFbo);
+            GLES20.glViewport(0, 0, sBlurFullW, sBlurFullH);
+            GLES20.glUseProgram(sBlurProgFinal);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sBlurFromTex);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(sBlurProgFinal, "uFrom"), 0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sBlurToTex);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(sBlurProgFinal, "uTo"), 1);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sBlurSmallTex[0]);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(sBlurProgFinal, "uBlur"), 2);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sBlurProgFinal, "uAlpha"), alpha);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sBlurProgFinal, "uFromMul"), fromMul);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sBlurProgFinal, "uToMul"), toMul);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(sBlurProgFinal, "uBlurMix"), blurMix);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        } finally {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+            GLES20.glDisableVertexAttribArray(BLUR_ATTR);
+            GLES20.glActiveTexture(oldUnit);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, oldBuf);
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, oldFbo);
+            GLES20.glViewport(vp[0], vp[1], vp[2], vp[3]);
+            GLES20.glUseProgram(oldProg);
+            if (blend) GLES20.glEnable(GLES20.GL_BLEND);
+            if (scissor) GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+            if (depth) GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+            if (cull) GLES20.glEnable(GLES20.GL_CULL_FACE);
+        }
+    }
+
+    private static void makeBlurTargets(int w, int h) {
+        deleteBlurTargets();
+        sBlurFullW = w;
+        sBlurFullH = h;
+        sBlurSmallW = Math.max(1, w / 4);
+        sBlurSmallH = Math.max(1, h / 4);
+        sBlurFullTex = blurTexture2d(w, h);
+        sBlurFullFbo = blurFbo(sBlurFullTex);
+        for (int i = 0; i < 2; i++) {
+            sBlurSmallTex[i] = blurTexture2d(sBlurSmallW, sBlurSmallH);
+            sBlurSmallFbo[i] = blurFbo(sBlurSmallTex[i]);
+        }
+    }
+
+    private static int uploadBitmapTexture(int texId, Bitmap bmp) {
+        if (texId == 0) {
+            int[] ids = new int[1];
+            GLES20.glGenTextures(1, ids, 0);
+            texId = ids[0];
+        }
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+        return texId;
+    }
+
+    private static int blurTexture2d(int w, int h) {
+        int[] id = new int[1];
+        GLES20.glGenTextures(1, id, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0]);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA,
+                GLES20.GL_UNSIGNED_BYTE, null);
+        return id[0];
+    }
+
+    private static int blurFbo(int tex) {
+        int[] old = new int[1];
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, old, 0);
+        int[] id = new int[1];
+        GLES20.glGenFramebuffers(1, id, 0);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, id[0]);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, tex, 0);
+        int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, old[0]);
+        if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            throw new IllegalStateException("blur framebuffer incomplete: 0x" + Integer.toHexString(status));
+        }
+        return id[0];
+    }
+
+    private static int blurProgram(String vs, String fs) {
+        int v = blurShader(GLES20.GL_VERTEX_SHADER, vs);
+        int f = blurShader(GLES20.GL_FRAGMENT_SHADER, fs);
+        int p = GLES20.glCreateProgram();
+        GLES20.glAttachShader(p, v);
+        GLES20.glAttachShader(p, f);
+        GLES20.glBindAttribLocation(p, BLUR_ATTR, "aPos");
+        GLES20.glLinkProgram(p);
+        GLES20.glDeleteShader(v);
+        GLES20.glDeleteShader(f);
+        int[] ok = new int[1];
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
+        if (ok[0] == 0) {
+            String log = GLES20.glGetProgramInfoLog(p);
+            GLES20.glDeleteProgram(p);
+            throw new IllegalStateException("blur shader link: " + log);
+        }
+        return p;
+    }
+
+    private static int blurShader(int type, String src) {
+        int s = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(s, src);
+        GLES20.glCompileShader(s);
+        int[] ok = new int[1];
+        GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) {
+            String log = GLES20.glGetShaderInfoLog(s);
+            GLES20.glDeleteShader(s);
+            throw new IllegalStateException("blur shader compile: " + log);
+        }
+        return s;
+    }
+
+    private static void deleteBlurTargets() {
+        if (sBlurFullTex != 0) {
+            GLES20.glDeleteFramebuffers(3,
+                    new int[]{sBlurFullFbo, sBlurSmallFbo[0], sBlurSmallFbo[1]}, 0);
+            GLES20.glDeleteTextures(3,
+                    new int[]{sBlurFullTex, sBlurSmallTex[0], sBlurSmallTex[1]}, 0);
+        }
+        sBlurFullTex = sBlurFullFbo = 0;
+        sBlurSmallTex[0] = sBlurSmallTex[1] = sBlurSmallFbo[0] = sBlurSmallFbo[1] = 0;
+        sBlurFullW = sBlurFullH = sBlurSmallW = sBlurSmallH = 0;
+    }
+
+    private static void releaseBlurBuffers(EGLContext ctx) {
+        if (ctx != null && ctx.equals(sBlurCtx)) {
+            deleteBlurTargets();
+            if (sBlurFromTex != 0 || sBlurToTex != 0) {
+                GLES20.glDeleteTextures(2, new int[]{sBlurFromTex, sBlurToTex}, 0);
+            }
+        }
+        sBlurFromTex = sBlurToTex = 0;
+        sBlurFromBmp = sBlurToBmp = null;
+        sBlurFullTex = sBlurFullFbo = 0;
+        sBlurSmallTex[0] = sBlurSmallTex[1] = sBlurSmallFbo[0] = sBlurSmallFbo[1] = 0;
+        sBlurFullW = sBlurFullH = sBlurSmallW = sBlurSmallH = 0;
+        sBlurBuffersLive = false;
+    }
+
+    private static void releaseBlurGl(EGLContext ctx) {
+        boolean ours = sBlurCtx != null && sBlurCtx.equals(ctx);
+        releaseBlurBuffers(ctx);
+        if (ours) {
+            if (sBlurProgMix != 0) GLES20.glDeleteProgram(sBlurProgMix);
+            if (sBlurProgGauss != 0) GLES20.glDeleteProgram(sBlurProgGauss);
+            if (sBlurProgFinal != 0) GLES20.glDeleteProgram(sBlurProgFinal);
+        }
+        forgetBlurGl();
+    }
+
+    private static void forgetBlurGl() {
+        sBlurCtx = null;
+        sBlurProgMix = sBlurProgGauss = sBlurProgFinal = 0;
+        sBlurFromTex = sBlurToTex = 0;
+        sBlurFromBmp = sBlurToBmp = null;
+        sBlurFullTex = sBlurFullFbo = 0;
+        sBlurSmallTex[0] = sBlurSmallTex[1] = sBlurSmallFbo[0] = sBlurSmallFbo[1] = 0;
+        sBlurFullW = sBlurFullH = sBlurSmallW = sBlurSmallH = 0;
+        sBlurBuffersLive = false;
+    }
+
+    private static final String BLUR_VS = ""
+            + "attribute vec2 aPos;\n"
+            + "varying vec2 vUv;\n"
+            + "void main() {\n"
+            + "  vUv = (aPos + 1.0) * 0.5;\n"
+            + "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+            + "}\n";
+
+    private static final String FS_BLUR_MIX = ""
+            + "precision mediump float;\n"
+            + "varying vec2 vUv;\n"
+            + "uniform sampler2D uFrom;\n"
+            + "uniform sampler2D uTo;\n"
+            + "uniform float uAlpha;\n"
+            + "uniform float uFromMul;\n"
+            + "uniform float uToMul;\n"
+            + "void main() {\n"
+            + "  vec3 a = texture2D(uFrom, vUv).rgb * uFromMul;\n"
+            + "  vec3 b = texture2D(uTo, vUv).rgb * uToMul;\n"
+            + "  gl_FragColor = vec4(mix(b, a, uAlpha), 1.0);\n"
+            + "}\n";
+
+    private static final String FS_BLUR_GAUSS = ""
+            + "precision mediump float;\n"
+            + "varying vec2 vUv;\n"
+            + "uniform sampler2D uTex;\n"
+            + "uniform vec2 uStep;\n"
+            + "void main() {\n"
+            + "  vec3 c = texture2D(uTex, vUv).rgb * 0.20416369;\n"
+            + "  c += (texture2D(uTex, vUv + uStep).rgb + texture2D(uTex, vUv - uStep).rgb) * 0.18017382;\n"
+            + "  c += (texture2D(uTex, vUv + uStep * 2.0).rgb + texture2D(uTex, vUv - uStep * 2.0).rgb) * 0.12383154;\n"
+            + "  c += (texture2D(uTex, vUv + uStep * 3.0).rgb + texture2D(uTex, vUv - uStep * 3.0).rgb) * 0.06628225;\n"
+            + "  c += (texture2D(uTex, vUv + uStep * 4.0).rgb + texture2D(uTex, vUv - uStep * 4.0).rgb) * 0.02763055;\n"
+            + "  gl_FragColor = vec4(c, 1.0);\n"
+            + "}\n";
+
+    private static final String FS_BLUR_FINAL = ""
+            + "precision mediump float;\n"
+            + "varying vec2 vUv;\n"
+            + "uniform sampler2D uFrom;\n"
+            + "uniform sampler2D uTo;\n"
+            + "uniform sampler2D uBlur;\n"
+            + "uniform float uAlpha;\n"
+            + "uniform float uFromMul;\n"
+            + "uniform float uToMul;\n"
+            + "uniform float uBlurMix;\n"
+            + "void main() {\n"
+            + "  vec3 a = texture2D(uFrom, vUv).rgb * uFromMul;\n"
+            + "  vec3 b = texture2D(uTo, vUv).rgb * uToMul;\n"
+            + "  vec3 sharp = mix(b, a, uAlpha);\n"
+            + "  vec3 soft = texture2D(uBlur, vUv).rgb;\n"
+            + "  gl_FragColor = vec4(mix(sharp, soft, uBlurMix), 1.0);\n"
+            + "}\n";
 }

@@ -1,6 +1,7 @@
 package com.os4.musiccover.island
 
 import com.os4.musiccover.cover.CoverMorphMotion
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Main
 import com.os4.musiccover.Gen
 import com.os4.musiccover.Xp
@@ -89,6 +90,7 @@ internal class NoteMorphMotion(
             return
         }
         val fromSmall = rowState.selectedIsland != key
+        if (HyperLightCompat.active()) stackHost.scrollStackToTopForCompat()
         // Out of the pill as out of the small island: a flight of its own, so the island beside
         // it can take the pill the moment it leaves. Going as the pill itself, the pill was the
         // morph's until it had landed on the row, and only then did the next island take the
@@ -135,7 +137,8 @@ internal class NoteMorphMotion(
             }
             val flightReady = flightState.flight?.let { it.isLaidOut && it.width > 1 } ?: true
             if (row != null && row.isAttachedToWindow && row.isLaidOut && row.height > 0 &&
-                row.width > 0 && flightReady && stackHost.rowOnScreen(row)) {
+                row.width > 0 && flightReady && stackHost.rowOnScreen(row) &&
+                stackHost.targetStateReady(row)) {
                 flightState.rowWaitKey = null
                 startNoteMorph(key, row, toRow = true)
                 return

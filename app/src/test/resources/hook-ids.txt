@@ -61,6 +61,10 @@ sysui.clock.notif_y
 sysui.clock.palette
 sysui.clock.text_axis*
 sysui.clock.text_color
+sysui.compat.clock_bottom
+sysui.compat.kg_panel_ctor
+sysui.compat.kg_panel_vis
+sysui.compat.nssl_bar_state
 sysui.datestatus.classic_draw
 sysui.datestatus.classic_measure
 sysui.datestatus.indication_hide

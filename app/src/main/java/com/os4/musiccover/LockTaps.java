@@ -295,9 +295,13 @@ public final class LockTaps {
      * fraction of the screen rather than a pixel count because it stands in for a measurement
      * this device has simply not taken yet.
      */
+    /** True across one touch stream when DOWN landed while HyperLight was still sliding/switching. */
+    private static boolean sCompatTouchPassthrough;
+
     static void onLockTap(float y) {
         if (!Settings.TAP_TOGGLE.on()) return;
         if (!Main.screenOn() || !Main.keyguardShowing()) return;
+        if (HyperLightCompat.active() && !HyperLightCompat.isSettledOpen()) return;
         // Only the keyguard shows the clock container, so this is also what rules out the shade
         // being pulled down over an unlocked phone - the same test the card restyle uses.
         View c = Main.sContainer;
@@ -360,6 +364,21 @@ public final class LockTaps {
                 } catch (Throwable ignored) {
                 }
                 if (ev != null) {
+                    int action = ev.getActionMasked();
+                    if (HyperLightCompat.active()) {
+                        if (action == MotionEvent.ACTION_DOWN) {
+                            sCompatTouchPassthrough = !HyperLightCompat.isSettledOpen();
+                        }
+                        if (sCompatTouchPassthrough) {
+                            if (action == MotionEvent.ACTION_UP
+                                    || action == MotionEvent.ACTION_CANCEL) {
+                                sCompatTouchPassthrough = false;
+                            }
+                            return chain.proceed();
+                        }
+                    } else {
+                        sCompatTouchPassthrough = false;
+                    }
                     // A touch on the lit lock screen counts as the user being there.
                     Main.touchKeepsAwake();
                     // Whether this gesture began on the control centre, decided at the DOWN and

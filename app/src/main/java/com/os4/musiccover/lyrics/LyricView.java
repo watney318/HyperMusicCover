@@ -1,4 +1,5 @@
 package com.os4.musiccover.lyrics;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Settings;
 import com.os4.musiccover.card.MediaCard;
 import com.os4.musiccover.clock.ClockCollapse;
@@ -442,6 +443,21 @@ final class LyricView extends View {
     }
 
     /** The screen's short side, which the text column is as wide as - see LyricStyle.sidePx. */
+    private int drawnLeft;
+
+    private int bandLeftOffset() {
+        if (!HyperLightCompat.isLandscape()) return 0;
+        return HyperLightCompat.landscapeLeftColumn()[0];
+    }
+
+    private int bandSpanWidth() {
+        int full = getWidth();
+        if (!HyperLightCompat.isLandscape()) return full;
+        int[] col = HyperLightCompat.landscapeLeftColumn();
+        int span = col[1] - col[0];
+        return span > 0 ? Math.min(full, span) : full;
+    }
+
     private int shortSide() {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         return Math.min(dm.widthPixels, dm.heightPixels);
@@ -452,7 +468,7 @@ final class LyricView extends View {
         textPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, style.sizeSp,
                 getResources().getDisplayMetrics());
         wordPad = (int) Math.ceil(glowPx * 1.6f + liftPx + textPx * GLOW_SWELL);
-        sidePx = style.sidePx(getWidth(), shortSide(), density, textPx);
+        sidePx = style.sidePx(bandSpanWidth(), shortSide(), density, textPx);
         paint.setTextSize(textPx);
         paint.setTypeface(Typeface.create(Typeface.DEFAULT, style.weight, false));
         transPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
@@ -576,6 +592,12 @@ final class LyricView extends View {
 
         boolean changed = followAodDim();
         changed |= followHostAlpha();
+        if (LyricWindow.owns(this)) LyricWindow.syncCompatTransform();
+        int colLeft = bandLeftOffset();
+        if (colLeft != drawnLeft) {
+            drawnLeft = colLeft;
+            changed = true;
+        }
         changed |= followBouncer(dt);
         // Before the band below, which reads this view's scale.
         changed |= followSwipeZoom();
@@ -597,7 +619,8 @@ final class LyricView extends View {
         // Leaving, the lines are frozen like the band below: switching the lyrics off empties
         // them, and laying the empty set out at once cut the lines off in one frame instead of
         // letting them fade.
-        if (getWidth() > 0 && (LockLyrics.version() != version || getWidth() != layoutWidth
+        int spanW = bandSpanWidth();
+        if (spanW > 0 && (LockLyrics.version() != version || spanW != layoutWidth
                 // The translation switch changes the layout, not just the drawing: it takes a
                 // row out from under every line, so it is asked for the same way a new lyric set
                 // is. Compared against what the layout in use was built with, not the field, or
@@ -1028,6 +1051,9 @@ final class LyricView extends View {
      * is not fading, and a held doze dims through keyguard_info_layer above.
      */
     private float swipeFade() {
+        if (HyperLightCompat.active()) {
+            return LyricWindow.owns(this) ? 1f - bouncerP : 1f;
+        }
         if (ClockCollapse.phase() == ClockCollapse.Phase.AOD) return 1f;
         View s = swipeSource();
         float t = s == null ? 1f : s.getTransitionAlpha();
@@ -1120,7 +1146,7 @@ final class LyricView extends View {
                 float k = chainScaleY(host);
                 if (Math.abs(k - 1f) > 1e-3f) {
                     want = k;
-                    pivotX = getWidth() / 2f;
+                    pivotX = bandLeftOffset() + bandSpanWidth() / 2f;
                     pivotY = 0f;
                 }
             }
@@ -1303,7 +1329,7 @@ final class LyricView extends View {
     /** An arrival from the island: everything put on it, then sprung home. */
     private void popFrom(float[] onScreen) {
         getLocationOnScreen(loc);
-        popX.set(onScreen[0] - loc[0] - getWidth() / 2f);
+        popX.set(onScreen[0] - loc[0] - (bandLeftOffset() + bandSpanWidth() / 2f));
         popY.set(onScreen[1] - loc[1] - homeY());
         popS.set(POP_SCALE_IN);
         popA.set(0f);
@@ -1318,7 +1344,7 @@ final class LyricView extends View {
     /** A departure into the island, from wherever the block is and at whatever speed. */
     private void popInto(long now, float[] onScreen) {
         getLocationOnScreen(loc);
-        popToX = onScreen[0] - loc[0] - getWidth() / 2f;
+        popToX = onScreen[0] - loc[0] - (bandLeftOffset() + bandSpanWidth() / 2f);
         popToY = onScreen[1] - loc[1] - homeY();
         popOutAt = now;
         popMode = POP_OUT;
@@ -1561,7 +1587,7 @@ final class LyricView extends View {
      */
     private boolean layOut() {
         final int v = LockLyrics.version();
-        final int width = getWidth();
+        final int width = bandSpanWidth();
         final int transOn = LockLyrics.below();
         final int alignOn = Settings.LYRIC_ALIGN.get();
         final LyricStyle style = Settings.LYRIC_STYLE.get();
@@ -1616,7 +1642,7 @@ final class LyricView extends View {
                         wantStyle = null;
                         // Stale by the time it landed, or asked for and then frozen by the lyrics
                         // being switched off: the next step asks again when it is due.
-                        if (v != LockLyrics.version() || width != getWidth()
+                        if (v != LockLyrics.version() || width != bandSpanWidth()
                                 || transOn != LockLyrics.below()
                                 || alignOn != Settings.LYRIC_ALIGN.get()
                                 || !style.sameLayout(Settings.LYRIC_STYLE.get())
@@ -1933,6 +1959,10 @@ final class LyricView extends View {
      * follow the card in and out exactly as they follow it while it is up.
      */
     private float bandFloor() {
+        if (HyperLightCompat.isLandscape()) {
+            getLocationOnScreen(loc);
+            return loc[1] + getHeight() - 32f * density;
+        }
         return ClockCollapse.unzoomY(this, LockLyrics.bandBottomOnScreen());
     }
 
@@ -2060,18 +2090,21 @@ final class LyricView extends View {
         int n = lines.size();
         updateTint();
 
+        float colLeft = bandLeftOffset();
+        float colSpan = layoutWidth > 0 ? layoutWidth : bandSpanWidth();
         int save = canvas.save();
+        if (colLeft != 0f) canvas.translate(colLeft, 0f);
         if (popped) {
             // The band as one piece, its clip and edge fades with it, as ColorOS moves the lyric
             // list's view: between the island's centre and home, about the band's centre.
             canvas.translate(popX.x, popY.x);
             float sc = Math.max(0f, popS.x);
-            canvas.scale(sc, sc, getWidth() / 2f, homeY());
+            canvas.scale(sc, sc, colSpan / 2f, homeY());
         }
-        canvas.clipRect(0f, bandTop, getWidth(), bandBottom);
+        canvas.clipRect(0f, bandTop, colSpan, bandBottom);
         float groupScale = transition.fit;
         float center = (bandTop + bandBottom) / 2f;
-        canvas.scale(groupScale, groupScale, getWidth() / 2f, center);
+        canvas.scale(groupScale, groupScale, colSpan / 2f, center);
         for (int i = 0; i < n; i++) {
             if (transition.alpha(i) <= 0.003f) continue;
             // The interlude slot above this line, if it has one: its dots move with the line, and

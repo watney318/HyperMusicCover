@@ -1,4 +1,5 @@
 package com.os4.musiccover.clock;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.NotifPresence;
 import com.os4.musiccover.Xp;
@@ -31,6 +32,9 @@ public final class ClockRoom {
      * reach up still push it as they always did.
      */
     public static float roomForRows(float requested) {
+        if (HyperLightCompat.active()) {
+            return resetClockRoom(requested);
+        }
         float spread = spreadClockY(requested);
         if (!Float.isNaN(spread)) return resetClockRoom(spread);
         float room = roomForRowsNow(requested);
@@ -80,6 +84,7 @@ public final class ClockRoom {
 
     /** roomForRows at once, for a caller that eases its own way there (ClockCollapse.exitY). */
     static float roomForRowsNow(float requested) {
+        if (HyperLightCompat.active()) return requested;
         // The yes/no that goes with this y, re-thrown if the rows changed under it.
         NotifPresence.recheck();
         sRoomUnobstructed = requested >= Float.MAX_VALUE / 2f;

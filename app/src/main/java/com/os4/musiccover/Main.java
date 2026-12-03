@@ -844,6 +844,8 @@ public class Main extends XposedModule {
                 Feature.of("feature:lock_taps", false, c -> LockTaps.hookLockScreenTap(c.host)),
                 Feature.of("feature:charge_anim", false,
                         c -> ChargeAnim.hookChargingAnimation(c.host)),
+                // HyperLight unlocked lockscreen notification centre compatibility.
+                Feature.of("feature:hyperlight_compat", false, c -> HyperLightCompat.install(c.host)),
                 // The notification shade's cover background. Its hooks and logic are
                 // ShadeLayer's own.
                 Feature.of("feature:shade_layer", false, c -> ShadeLayer.install(c.host)),
@@ -1124,7 +1126,7 @@ public class Main extends XposedModule {
                     @Override
                     public void run() {
                         if (clockHeld() && ClockCollapse.phase() == ClockCollapse.Phase.AOD
-                                && keyguardShowing()) {
+                                && realKeyguardLocked()) {
                             ClockCollapse.enter(true, true, "kg-post");
                         }
                     }
@@ -1201,7 +1203,7 @@ public class Main extends XposedModule {
                     forgetSysReads();
                     // Only a wake onto the lock screen. The same call can come with the phone
                     // unlocked, and the clock there is the shade's.
-                    if (keyguardShowing()) {
+                    if (realKeyguardLocked()) {
                         sScreenOn = true;
                         CoverCardLayer.refresh();
                         sAodGrey = Float.NaN;
@@ -1699,6 +1701,7 @@ public class Main extends XposedModule {
                 // Every one of these three changes the answer to one of the two cached readings,
                 // so the timer below is not what anyone waits on at the moments that matter.
                 forgetSysReads();
+                HyperLightCompat.onRealKeyguardChanged(realKeyguardLocked());
                 // The lyric window's heartbeat stops while the phone is unlocked; a screen going
                 // off or on is where the lock screen can be back. See LockLyrics.WATCH.
                 if (!Intent.ACTION_USER_PRESENT.equals(a)) LockLyrics.resumeWatch();
@@ -1746,7 +1749,7 @@ public class Main extends XposedModule {
                 if (Intent.ACTION_SCREEN_ON.equals(a)) {
                     // The wake normally entered already, from the doAnimationToAod hook, before
                     // the first lit frame. This is the fallback for a build without that method.
-                    if (clockHeld() && ClockCollapse.leavingOrOff() && keyguardShowing()) {
+                    if (clockHeld() && ClockCollapse.leavingOrOff() && realKeyguardLocked()) {
                         ClockCollapse.enter(true, true, "screenOn");
                     }
                     // Waking re-runs the OEM's depth pipeline, and if the keyguard was rebuilt
@@ -2658,11 +2661,13 @@ public class Main extends XposedModule {
         // The reading may predate this cover - the card can come up on art that was pushed
         // before the user ever locked the phone - and the OEM will not re-colour on its own.
         AodColour.recolorClock();
+        ClockGlass.applyGlassBrightness();
         // The wallpaper process cannot remember this one across a restart, and this is the
         // first moment of a transition it matters for. See pushFadeMs().
         CoverPush.pushFadeMs(sAppCtx);
         LockLyrics.attach();
         CoverCardLayer.refresh();
+        if (HyperLightCompat.active()) HyperLightCompat.onCoverUpdated();
         ModuleState.saveState();
     }
 
@@ -2678,6 +2683,7 @@ public class Main extends XposedModule {
         sCoverMode = false;
         PaletteThrottle.INSTANCE.retriggerSoon(CoverPush.PALETTE_AFTER_PUSH_MS);
         ClockGlass.applyGlassBrightness();
+        if (HyperLightCompat.active()) HyperLightCompat.onCoverUpdated();
         LockIslands.INSTANCE.setCoverMode(false);
         CoverCardLayer.refresh();
         // The cover is on its way out, so the reading that coloured the clock describes the
@@ -4364,9 +4370,12 @@ public class Main extends XposedModule {
         }
         if (sCoverMode) {
             CoverPush.pushArtAsync(true, true);
-        } else if (Settings.AUTO.on() && !sTapSuppressed
-                && (explicitEntry || !MiniPlayerRuntime.mediaCollapsedByDefault(sAppCtx))) {
-            setCoverEnabled(true, true);
+        } else {
+            if (HyperLightCompat.active() && !sVideoWallpaper) CoverPush.precomposeCompatAsync();
+            if (Settings.AUTO.on() && !sTapSuppressed
+                    && (explicitEntry || !MiniPlayerRuntime.mediaCollapsedByDefault(sAppCtx))) {
+                setCoverEnabled(true, true);
+            }
         }
     }
 
@@ -4426,9 +4435,24 @@ public class Main extends XposedModule {
      * pulling the shade down handed us the card at its position in the panel, up in the corner,
      * and the preview then drew the lock screen's card up there too.
      */
-    public static boolean keyguardShowing() {
+    /**
+     * Whether the real system keyguard is locked (ignores {@link HyperLightCompat}).
+     *
+     * Used by callers that belong strictly to the real lock screen or unlocked desktop:
+     * {@link ShadeLayer}, wallpaper precompose/locked state, fingerprint hiding, and AOD/wake
+     * transitions.
+     */
+    public static boolean realKeyguardLocked() {
         refreshSysReads();
         return sSysLocked;
+    }
+
+    /**
+     * Whether the lock screen UI is effectively up (real keyguard, or HyperLight's unlocked
+     * lockscreen-integrated notification centre when compat is enabled).
+     */
+    public static boolean keyguardShowing() {
+        return realKeyguardLocked() || HyperLightCompat.active();
     }
 
     /**
@@ -4530,7 +4554,7 @@ public class Main extends XposedModule {
     }
 
     /** The next caller asks the system again. Called from the broadcasts that change the answers. */
-    private static void forgetSysReads() {
+    public static void forgetSysReads() {
         sSysReadAt = 0L;
     }
 
@@ -4561,6 +4585,8 @@ public class Main extends XposedModule {
         View c = sContainer;
         String no = !screenOn() ? "the screen is off"
                 : !keyguardShowing() ? "the keyguard is not showing"
+                : HyperLightCompat.active() && !HyperLightCompat.isSettledOpen()
+                        ? "the hyperlight shade is moving"
                 : c == null ? "no clock container"
                 : !c.isShown() ? "the clock container is hidden"
                 : bouncerUp() ? "the bouncer is up"
@@ -4645,12 +4671,15 @@ public class Main extends XposedModule {
             public void run() {
                 try {
                     CoverPush.releaseCoverGuard();
+                    CoverPush.clearVideoCoverBlur(iv);
                     iv.animate().cancel();
                     ViewGroup p = (ViewGroup) iv.getParent();
                     if (p != null) p.removeView(iv);
                     iv.setImageDrawable(null);
-                    if (b != null) b.recycle();
-                    if (fb != null && fb != b) fb.recycle();
+                    if (b != null && !HyperLightCompat.holdsCompatBitmap(b)) b.recycle();
+                    if (fb != null && fb != b && !HyperLightCompat.holdsCompatBitmap(fb)) {
+                        fb.recycle();
+                    }
                     // A cover put back up since owns the video surfaces now and keeps them
                     // hidden; handing them back here would show the wallpaper's cut-out subject
                     // in front of it.

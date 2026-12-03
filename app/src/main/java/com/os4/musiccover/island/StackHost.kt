@@ -2,6 +2,7 @@ package com.os4.musiccover.island
 
 import com.os4.musiccover.card.CardTouch
 import com.os4.musiccover.clock.ClockRoomPolicy
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Main
 import com.os4.musiccover.Gen
 import com.os4.musiccover.Xp
@@ -48,6 +49,7 @@ internal class StackHost(
      * target (the view state it is animating each row to) is taken, not where it is mid-animation.
      */
     internal fun settleDy(native: View, leaving: Collection<String>): Float { return traced("MC settleDy") {
+        if (HyperLightCompat.active()) return@traced 0f
         val stack = notificationStack() ?: return 0f
         if (native.parent !== stack) return 0f
         val gone = HashSet<View>()
@@ -743,6 +745,23 @@ internal class StackHost(
             ?: (runCatching { Xp.getObjectField(stack, "mOwnScrollY") }.getOrNull() as? Number)?.toInt()
     }
 
+    /**
+     * In HyperLight's unlocked notification centre, the user may have scrolled down through many
+     * ordinary notifications, pushing MiuiMediaHeaderView above the viewport. Resetting NSSL's
+     * scroll to 0 before starting the pill-to-card morph guarantees an in-viewport landing target.
+     */
+    internal fun scrollStackToTopForCompat() {
+        if (!HyperLightCompat.active()) return
+        val stack = notificationStack() ?: return
+        val curY = nativeScrollY() ?: 0
+        if (curY <= 0) return
+        runCatching {
+            (Xp.getObjectField(stack, "mScroller") as? android.widget.OverScroller)?.abortAnimation()
+        }
+        runCatching { Xp.callMethod(stack, "setOwnScrollY", 0) }
+        stack.invalidate()
+    }
+
     /** Where the lock screen rests the list, as the gesture's DOWN read it. */
     private var restScrollY: Float? = 0f
     private var listTopStrategy: Any? = null
@@ -1001,6 +1020,17 @@ internal class StackHost(
         val bottom = views.player?.restBoxOnScreen()?.y ?: views.host.height.toFloat()
         return xy[1] + row.height > 0 && xy[1] < bottom
     }
+
+    /**
+     * True once NSSL's layout pass has assigned [row] a non-gone, positive-height ViewState so
+     * [stackTargetY] reads a computed slot instead of the pre-algorithm default (0f).
+     */
+    internal fun targetStateReady(row: View): Boolean = runCatching {
+        val state = Xp.callMethod(row, "getViewState") ?: return@runCatching true
+        val gone = Xp.getObjectField(state, "gone") as? Boolean ?: false
+        val h = (Xp.getObjectField(state, "height") as? Number)?.toInt() ?: row.height
+        !gone && h > 0
+    }.getOrDefault(true)
 
     /**
      * The stack folded into its "N notifications" count (KeyguardNotificationState.NUMBER),

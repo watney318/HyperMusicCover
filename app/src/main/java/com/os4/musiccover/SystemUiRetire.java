@@ -130,6 +130,7 @@ public final class SystemUiRetire {
      * retirement cannot refuse once it has committed.
      */
     private static void retireAll(List<String> warnings) {
+        group(warnings, "hyperlight compat", HyperLightCompat::retire);
         group(warnings, "lyrics", SystemUiRetire::retireLyrics);
         group(warnings, "cover", SystemUiRetire::retireCover);
         group(warnings, "clock", SystemUiRetire::retireClock);
@@ -175,6 +176,7 @@ public final class SystemUiRetire {
         CoverMorphLayer.retire();
         CoverCardLayer.retire();
         CoverPush.releaseCoverGuard();
+        CoverPush.retireCompat();
         MotionCover.retire();
         Main.detachCover();
     }

@@ -292,6 +292,16 @@ private fun CoverGroup(
                 },
             )
         }
+        if (module.coverStyle != 2) SwitchPreference(
+            title = stringResource(R.string.cover_transition_blur),
+            summary = stringResource(R.string.cover_transition_blur_summary),
+            checked = module.wallpaperTransitionBlur,
+            enabled = enabled,
+            onCheckedChange = {
+                onChange(module.copy(wallpaperTransitionBlur = it))
+                ModuleBridge.setWallpaperTransitionBlur(context, it)
+            },
+        )
         if (module.coverStyle == 0) {
             ValueSlider(
                 title = stringResource(R.string.cover_bias),

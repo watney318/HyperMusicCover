@@ -456,13 +456,14 @@ object MiniPlayerRuntime {
 
     /** SystemUI's own test in updateStackingBottomForMiui for the stack being the lock screen's. */
     private fun showingKeyguardNotifications(injector: Any): Boolean {
+        if (com.os4.musiccover.HyperLightCompat.active()) return true
         val lazy = Xp.getObjectField(injector, "notifContainerViewModel")
         val model = Xp.callMethod(lazy!!, "get")
         return Xp.callMethod(Xp.callMethod(model!!, "isShowingKeyguardNotification")!!, "getValue") == true
     }
 
     /** The lift's floor, or the lack of one, given to SystemUI if it is not what it has. */
-    internal fun checkStackFloor() {
+    @JvmStatic fun checkStackFloor() {
         val injector = boundsInjector?.get() ?: return
         if (boundsBottom.isNaN()) return
         if (kotlin.math.abs(notificationBottom(injector, boundsBottom) - boundsGiven) < 1f) return
@@ -1046,6 +1047,9 @@ object MiniPlayerRuntime {
     @JvmStatic fun routeTouch(ev: MotionEvent): Boolean { android.os.Trace.beginSection("MC t.route"); try {
         val action = ev.actionMasked
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) releasePress()
+        if (com.os4.musiccover.HyperLightCompat.active()
+            && !com.os4.musiccover.HyperLightCompat.isSettledOpen()
+            && action == MotionEvent.ACTION_DOWN) return false
         if (action == MotionEvent.ACTION_DOWN) {
             routedX = ev.rawX
             routedY = ev.rawY

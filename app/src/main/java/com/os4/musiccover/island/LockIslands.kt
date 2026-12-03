@@ -1,4 +1,5 @@
 package com.os4.musiccover.island
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Main
 import com.os4.musiccover.Gen
 import com.os4.musiccover.Xp
@@ -351,7 +352,7 @@ internal object LockIslands {
      *
      * Only with NumState's hooks in; without them, the old way.
      */
-    private val nativeStack get() = NumState.available && !groupByApp && !normalsInStack
+    private val nativeStack get() = NumState.available && !groupByApp && !normalsInStack && !HyperLightCompat.active()
 
     /** For the controller: the stack island opens as the stack's list (openStack), no flight. */
     fun foldsNatively(): Boolean = nativeStack
@@ -557,6 +558,14 @@ internal object LockIslands {
         NumState.setFolding(false)
     }
 
+    /** Re-syncs native keyguard NumState folding after HyperLight exits. */
+    fun onCompatExited() {
+        if (NumState.available && nativeStack && active) {
+            NumState.setFolding(true)
+        }
+        invalidate("hyperlight-exit")
+    }
+
     /**
      * The music's cover is up: the lock screen is the media card's alone, and the focus
      * notifications (a timer, navigation) stay out of its stack as they stay out of it when the
@@ -695,7 +704,7 @@ internal object LockIslands {
         else -> listOf(key)
     }
 
-    private fun invalidate(reason: String) {
+    fun invalidate(reason: String) {
         val f = filter?.get() ?: return
         // Each is a rebuild of the whole notification list on the next frame (3-8ms on the lock
         // screen); named in a system trace, so the ones landing mid-animation can be told apart.
@@ -755,7 +764,7 @@ internal object LockIslands {
         }
         lockedRun = true
         val note = read(entry, redacted(filterObject, entry)) ?: return false
-        if (!note.focus && normalsInStack) return false
+        if (!note.focus && (normalsInStack || HyperLightCompat.active())) return false
         // Folded natively, an ordinary notification is read for the stack island and left in
         // the stack: the stack's own fold hides it.
         if (!note.focus && nativeStack) {
@@ -835,6 +844,7 @@ internal object LockIslands {
 
     /** The provider's own reading of the keyguard: showing, or about to be. */
     private fun readLockedOrLocking(filterObject: Any): Boolean = runCatching {
+        if (com.os4.musiccover.HyperLightCompat.active()) return@runCatching true
         val found = provider?.get() ?: Xp.getObjectField(
             Xp.getObjectField(filterObject, "this\$0"), "keyguardNotificationVisibilityProvider")
             .also { provider = WeakReference(it) }
@@ -1029,12 +1039,13 @@ internal object LockIslands {
     /** The islands put together from the last run: the focus ones and the stack island. */
     private fun publish() {
         val stack = stackNote?.takeIf { !stackOut }
-        val ordinary = if (normalsInStack) emptyList()
+        val keepNormalsInStack = normalsInStack || HyperLightCompat.active()
+        val ordinary = if (keepNormalsInStack) emptyList()
             else if (groupByApp) appGroupNotes.values.filter { it.key !in released }
             else listOfNotNull(stack)
         // App-group islands replace the count too. The OEM may enter NUMBER during a
         // cancelled pull, even when nativeStack is off; don't leave its count over our cards.
-        NumState.hideCount(!normalsInStack && (spreading || active && ordinary.isNotEmpty()))
+        NumState.hideCount(!keepNormalsInStack && (spreading || active && ordinary.isNotEmpty()))
         val next = (focusShown + ordinary).sortedWith(bigFirst)
         // Unchanged is the same reading (read() hands back the cached note): by key and time, a
         // stopwatch paused or resumed - its `when` the same - never reached the island.

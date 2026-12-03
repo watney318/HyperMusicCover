@@ -252,6 +252,11 @@ object SettingsStore {
             fpAvoid = p.getInt(SettingSpec.FP_AVOID.key, state.fpAvoid),
             transit = p.getBoolean(SettingSpec.TRANSIT.key, state.transit),
             pickup = p.getBoolean(SettingSpec.PICKUP.key, state.pickup),
+            hyperLightCompat = p.getBoolean(SettingSpec.HYPERLIGHT_COMPAT.key, state.hyperLightCompat),
+            wallpaperTransitionBlur = p.getBoolean(
+                SettingSpec.WALLPAPER_TRANSITION_BLUR.key,
+                state.wallpaperTransitionBlur,
+            ),
         )
     }
 

@@ -11,6 +11,8 @@
     <string name="cover_bias">Vertical position</string>
     <string name="cover_motion">Motion cover</string>
     <string name="cover_motion_on_data">Download on mobile data</string>
+    <string name="cover_transition_blur">Wallpaper transition blur</string>
+    <string name="cover_transition_blur_summary">Add a subtle midpoint blur on wallpaper/cover switches and track changes on both lock screen and unlocked notification shade</string>
     <string name="cover_enabled">Enable lock screen music cover</string>
     <string name="cover_style">Cover presentation</string>
     <string name="cover_style_full">Full-screen cover</string>
@@ -233,7 +235,7 @@
     <string name="features_cover_title">Lockscreen music cover</string>
     <string name="features_cover_summary">Cover, clock, media card</string>
     <string name="features_shade_title">Shade and control centre (experimental)</string>
-    <string name="features_shade_summary">Flowing light</string>
+    <string name="features_shade_summary">Flowing light and compatibility</string>
     <string name="features_mini_title">Lock screen super island</string>
     <string name="features_mini_summary">Music, notifications and navigation</string>
     <string name="features_transit_title">Proactive intelligence</string>
@@ -256,6 +258,9 @@
     <string name="shade_mode">When it applies</string>
     <string name="shade_mode_restore">System default</string>
     <string name="shade_mode_keep">Keep the album cover</string>
+    <string name="shade_section_compat">Third-party compatibility</string>
+    <string name="shade_hyperlight_compat">Sync with HyperLight lockscreen shade</string>
+    <string name="shade_hyperlight_compat_summary">Sync album cover, clock, media card, lyrics, and lock screen super islands when pulling down HyperLight\'s lockscreen-integrated notification centre</string>
 
     <!-- The islands' page, which the features page opens. -->
     <string name="mini_page_title">Lock screen super island</string>

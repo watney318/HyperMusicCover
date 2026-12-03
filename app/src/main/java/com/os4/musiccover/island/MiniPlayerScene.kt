@@ -2,6 +2,8 @@
 // Copyright 2026 btm_m
 package com.os4.musiccover.island
 
+import com.os4.musiccover.HyperLightCompat
+
 import com.os4.musiccover.Main
 import com.os4.musiccover.Xp
 /**
@@ -35,6 +37,13 @@ internal object MiniPlayerScene {
 
     val blocksMiniPlayer: Boolean
         get() = editorActive
+
+    /**
+     * Suppresses keyguard-exit hold while HyperLight's unlocked notification centre is open,
+     * since the keyguard may still carry a stale going-away flag from the preceding unlock.
+     */
+    val effectivelyGoingAway: Boolean
+        get() = keyguardGoingAway && !HyperLightCompat.active()
 
     val controlCenterIsActive: Boolean
         get() = controlCenterActive

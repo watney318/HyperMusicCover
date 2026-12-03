@@ -1,5 +1,6 @@
 package com.os4.musiccover.shade;
 import com.os4.musiccover.Gen;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.ModuleState;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.Xp;
@@ -176,7 +177,7 @@ public final class ShadeLayer {
      * centre pulled down on its own.
      */
     private static void drive() {
-        final boolean allowed = sEnabled && !Main.keyguardLocked();
+        final boolean allowed = sEnabled && !Main.realKeyguardLocked() && !HyperLightCompat.active();
         final float f = Math.max(sExpansion, sCentreExpansion);
         noteCut(f, allowed);
         ShadeBackdrop.drive(f, allowed);

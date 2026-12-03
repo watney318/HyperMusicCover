@@ -14,6 +14,42 @@ internal object MiniPlayerGeometry {
     const val STACK_BACK_SCALE = 0.9f
     const val STACK_BACK_ALPHA = 0.7f
     const val STACK_EDGE_DP = 4f
+    const val COMPAT_BOTTOM_RESERVE_MIN_DP = 48f
+    const val COMPAT_BOTTOM_RESERVE_INSET_EXTRA_DP = 24f
+    const val COMPAT_TOP_SLOP_DP = 10f
+    const val COMPAT_SIDE_SLOP_DP = 6f
+
+    /**
+     * Bottom screen band reserved for swiping up to dismiss HyperLight's unlocked notification
+     * centre (in px): at least 48dp and at least nav-bar inset + 24dp.
+     */
+    fun compatBottomReservePx(navBottomInsetPx: Int, density: Float): Float =
+        max(navBottomInsetPx.coerceAtLeast(0) + COMPAT_BOTTOM_RESERVE_INSET_EXTRA_DP * density,
+            COMPAT_BOTTOM_RESERVE_MIN_DP * density)
+
+    /**
+     * Tightened touch rectangle `[left, top, right, bottom]` (screen px) for the super-island pill
+     * in HyperLight's unlocked notification centre (Option B: visual position unchanged).
+     * Never extends below the pill or into the bottom dismiss reserve (while keeping at least the
+     * upper 55% of the pill reachable even on very low layouts).
+     */
+    fun compatPillTouchRect(
+        pillLeft: Float,
+        pillTop: Float,
+        pillWidth: Float,
+        pillHeight: Float,
+        hostBottomOnScreen: Float,
+        navBottomInsetPx: Int,
+        density: Float,
+    ): FloatArray {
+        val dismissTop = hostBottomOnScreen - compatBottomReservePx(navBottomInsetPx, density)
+        val minReachableBottom = pillTop + pillHeight * 0.55f
+        val foot = min(pillTop + pillHeight, max(dismissTop, minReachableBottom))
+        val top = pillTop - COMPAT_TOP_SLOP_DP * density
+        val left = pillLeft - COMPAT_SIDE_SLOP_DP * density
+        val right = pillLeft + pillWidth + COMPAT_SIDE_SLOP_DP * density
+        return floatArrayOf(left, top, right, foot)
+    }
 
     fun stackBackSizePx(frontPx: Int): Int =
         (frontPx * STACK_BACK_SCALE).roundToInt().coerceAtLeast(1)
