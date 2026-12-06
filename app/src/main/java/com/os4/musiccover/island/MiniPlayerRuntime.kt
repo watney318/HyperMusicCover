@@ -46,7 +46,8 @@ import org.json.JSONObject
 /** Owns one mini player for each live keyguard shortcut host. */
 object MiniPlayerRuntime {
     private data class Held(val left: View, val right: View, val controller: MiniPlayerController,
-                            val listener: View.OnAttachStateChangeListener? = null)
+                            val listener: View.OnAttachStateChangeListener? = null,
+                            val shortcutDetach: View.OnAttachStateChangeListener? = null)
 
     /** One thread for scaling artwork, so a track change never decodes on the main thread. */
     internal val artWorker: java.util.concurrent.ExecutorService =
@@ -162,14 +163,14 @@ object MiniPlayerRuntime {
     fun retire() {
         installTask?.let { Gen.removeCallbacks(it) }
         installTask = null
+        lastRebindAt = 0L
         val all = synchronized(controllers) {
             val held = controllers.entries.map { it.key to it.value }
             controllers.clear()
             held
         }
         for ((host, h) in all) {
-            runCatching { Gen.unattachState(host, h.listener) }
-            runCatching { h.controller.destroy() }
+            releaseHeld(host, h)
         }
         // The OEM's full-AOD controller is a singleton and holds the proxy directly. Left
         // there, it is a host reference into this class loader - and `added` was a local, so
@@ -442,10 +443,13 @@ object MiniPlayerRuntime {
      * notification container's bounds) - on this phone 2257, a fixed distance above the screen's
      * foot, the sensor nowhere in it. The row lifted off a low sensor went up into that room, and
      * the media card at the bottom of the pile drew over it. So that bottom is kept above the
-     * lifted row: the pile, the list's scroll range and the stack's touches all read it. Only on
-     * the lock screen - the shade takes the same bottom, and floored there lost the touches and
-     * the scroll below the floor - and kept while the lift is on, the row shown or not: a floor
-     * that came and went with the row moved every card on the lock screen with it.
+     * lifted row, on the lock screen only and while the lift is on (see stackFloor).
+     *
+     * The stack is not the only reader of that place: the list's position, the fold into the count
+     * and the count's own place are worked out from notificationBottomOnKeyguard, which comes from
+     * MiuiKeyguardRepositoryImpl.nsslLockYPosition - another value the sensor sets. Pressing one
+     * and not the other left the two 171px apart: the list stopped short and the cards overlapped
+     * the row (2026-12-03). applyKeyguardLockY keeps the pair on one value.
      */
     private var boundsInjector: WeakReference<Any>? = null
     /** The bottom SystemUI gave last, and what it was given instead; NaN until it gave one. */
@@ -453,6 +457,8 @@ object MiniPlayerRuntime {
     private var boundsGiven = Float.NaN
     /** The bottom was given again for the lift: the stack is laid out again, animated, once it has it. */
     private var floorMoving = false
+    /** The lift's floor in the host's coordinates, as the keyguard's bottom is; NaN not lifted. */
+    private var floorScreen = Float.NaN
 
     /** Asked inside SystemUI's own call: anything going wrong gives SystemUI's bottom back. */
     private fun notificationBottom(injector: Any, bottom: Float): Float = runCatching {
@@ -474,13 +480,29 @@ object MiniPlayerRuntime {
 
     /** The lift's floor, or the lack of one, given to SystemUI if it is not what it has. */
     @JvmStatic fun checkStackFloor() {
-        val injector = boundsInjector?.get() ?: return
-        if (boundsBottom.isNaN()) return
-        if (kotlin.math.abs(notificationBottom(injector, boundsBottom) - boundsGiven) < 1f) return
+        val injector = boundsInjector?.get()
+        // Where the row wants the keyguard's bottom, in the host's coordinates. From the row's
+        // place, never from what SystemUI last gave this stack: the bottom we give it comes back
+        // as the keyguard's own bottom, and reading that back made the press chase itself. Only
+        // while the keyguard's notifications are the ones on screen - the shade and the unlocked
+        // screen keep their own bottom, and the lock Y must go back with it.
+        floorScreen = if (injector != null && !boundsBottom.isNaN() &&
+            showingKeyguardNotifications(injector)) {
+            live().firstNotNullOfOrNull { it.stackFloorScreen() } ?: Float.NaN
+        } else Float.NaN
+        if (injector == null || boundsBottom.isNaN()) {
+            applyKeyguardLockY()
+            return
+        }
+        if (kotlin.math.abs(notificationBottom(injector, boundsBottom) - boundsGiven) < 1f) {
+            applyKeyguardLockY()
+            return
+        }
         floorMoving = true
         runCatching { Xp.callMethod(injector, "updateStackingBottomForMiui", boundsBottom) }
             .onFailure { floorMoving = false; Xp.w("MCMini: notification bottom not given again: $it") }
         Xp.log("MCMini: notification bottom ${boundsBottom.toInt()} -> ${boundsGiven.toInt()}")
+        applyKeyguardLockY()
     }
 
     /**
@@ -499,9 +521,116 @@ object MiniPlayerRuntime {
             .onFailure { Xp.w("MCMini: stack not laid out for its new bottom: $it") }
     }
 
+    /** The nsslLockYPosition we wrote for the lift (three ints). */
+    private var nsslYSet: IntArray? = null
+    /** The system's own lock Y and keyguard bottom when the lift first needed them. */
+    private var lockYBase: IntArray? = null
+    private var lockYBaseBottom = Float.NaN
+
+    /** For `op fod`: why the last [applyKeyguardLockY] left with what it left. */
+    @Volatile private var lockYWhy = "not run"
+
+    /**
+     * The system's own keyguard lock Y (nsslLockYPosition: first is the low-sensor flag's place,
+     * second the keyguard's lock Y, third the affordance height) moved down by as much as the
+     * stack's bottom is pressed for the lift. Everything the list and the fold work out -
+     * notificationBottomOnKeyguard, the N-count line, the clock's smallest - reads it, so pressing
+     * only the stack's bottom left the two apart (see boundsInjector). The press is measured
+     * against the value SystemUI had when the lift began and the row's own floor ([floorScreen]),
+     * never against the bottom SystemUI last gave this stack: that bottom comes back as the
+     * keyguard's own, and measuring against it made the press chase itself (the lock screen
+     * shivered, 2026-12-03). Written only when the target differs; the value is read back and
+     * rebuilt by reflection, as SystemUI's Triple class is not necessarily this module's.
+     */
+    private fun applyKeyguardLockY() {
+        runCatching {
+            if (floorScreen.isNaN()) { restoreLockY(); return@runCatching }
+            val flow = keyguardLockYFlow() ?: run { lockYWhy = "no flow"; return@runCatching }
+            val mutable = runCatching { Xp.getObjectField(flow, "\$\$delegate_0") }.getOrNull() ?: flow
+            val nowObj = runCatching { Xp.callMethod(mutable, "getValue") }.getOrNull()
+                ?: run { lockYWhy = "no value"; return@runCatching }
+            val now = lockYInts(nowObj) ?: run { lockYWhy = "not a triple: " + nowObj.javaClass; return@runCatching }
+            if (lockYBase == null) {
+                lockYBase = now
+                lockYBaseBottom = keyguardBottomNow() ?: now[1].toFloat()
+            }
+            val base = lockYBase!!
+            val d = (lockYBaseBottom - floorScreen).toInt()
+            if (d <= 0) { restoreLockY(); return@runCatching }
+            val target = intArrayOf(
+                if (base[0] != 0) base[0] - d else 0,
+                base[1] - d,
+                base[2])
+            if (now.contentEquals(target)) { lockYWhy = "already ${target.joinToString()}"; return@runCatching }
+            setLockY(mutable, nowObj, target)
+            nsslYSet = target
+            lockYWhy = "${base.joinToString()} -> ${target.joinToString()} (pressed $d)"
+            Xp.log("MCMini: keyguard lock y ${base[1]} -> ${target[1]} (bottom pressed $d)")
+        }.onFailure { lockYWhy = "failed: $it"; Xp.w("MCMini: keyguard lock y not moved with the lift: $it") }
+    }
+
+    /** The lift ended: SystemUI's own lock Y back, and the base forgotten for the next one. */
+    private fun restoreLockY() {
+        val base = lockYBase ?: run { lockYWhy = "not lifted"; return }
+        lockYBase = null
+        lockYBaseBottom = Float.NaN
+        nsslYSet = null
+        runCatching {
+            val flow = keyguardLockYFlow() ?: return@runCatching
+            val mutable = runCatching { Xp.getObjectField(flow, "\$\$delegate_0") }.getOrNull() ?: flow
+            val nowObj = runCatching { Xp.callMethod(mutable, "getValue") }.getOrNull() ?: return@runCatching
+            val now = lockYInts(nowObj) ?: return@runCatching
+            if (!now.contentEquals(base)) setLockY(mutable, nowObj, base)
+            lockYWhy = "restored ${base.joinToString()}"
+        }.onFailure { lockYWhy = "restore failed: $it" }
+    }
+
+    private fun setLockY(mutable: Any, template: Any, ints: IntArray) {
+        val ctor = template.javaClass.getConstructor(Any::class.java, Any::class.java, Any::class.java)
+        Xp.callMethod(mutable, "setValue", ctor.newInstance(ints[0], ints[1], ints[2]))
+    }
+
+    private fun lockYInts(obj: Any): IntArray? = runCatching {
+        intArrayOf(
+            (Xp.callMethod(obj, "getFirst") as Number).toInt(),
+            (Xp.callMethod(obj, "getSecond") as Number).toInt(),
+            (Xp.callMethod(obj, "getThird") as Number).toInt())
+    }.getOrNull()
+
+    /**
+     * The repository's nsslLockYPosition (the flow notificationBottomOnKeyguard is combined
+     * from), or the panel's own where the repository cannot be reached.
+     */
+    private fun keyguardLockYFlow(): Any? = runCatching {
+        val stack = stackForProbe() ?: return null
+        val controller = Xp.getObjectField(stack, "mController")
+        val injector = Xp.getObjectField(controller, "mNsslControllerInjector")
+        val helper = Xp.getObjectField(injector, "numStateTouchHelper")
+        val model = Xp.callMethod(Xp.getObjectField(helper, "notifContainerViewModel"), "get")
+        val repo = Xp.callMethod(Xp.getObjectField(model, "keyguardRepository"), "get")
+        val own = runCatching { Xp.getObjectField(repo, "nsslLockYPosition\$delegate") }.getOrNull()
+        if (own != null) return Xp.callMethod(own, "getValue")
+        val panel = Xp.callMethod(Xp.getObjectField(repo, "keyguardPanelViewController"), "get")
+        Xp.callMethod(Xp.getObjectField(panel, "nsslLockYPosition\$delegate"), "getValue")
+    }.getOrNull()
+
+    /** The repository's keyguard notification bottom (screen px) as it stands. */
+    private fun keyguardBottomNow(): Float? = runCatching {
+        val stack = stackForProbe() ?: return null
+        val controller = Xp.getObjectField(stack, "mController")
+        val injector = Xp.getObjectField(controller, "mNsslControllerInjector")
+        val helper = Xp.getObjectField(injector, "numStateTouchHelper")
+        val model = Xp.callMethod(Xp.getObjectField(helper, "notifContainerViewModel"), "get")
+        val repo = Xp.callMethod(Xp.getObjectField(model, "keyguardRepository"), "get")
+        val flow = Xp.callMethod(repo, "getNotificationBottomOnKeyguard")
+        (Xp.callMethod(flow, "getValue") as Number).toFloat().takeIf { it > 0f }
+    }.getOrNull()
+
     /** For `op fod`. */
     private fun describeStackFloor(): String =
         "notifBottom sysui=${boundsBottom.toInt()} given=${boundsGiven.toInt()}" +
+            " floor=${floorScreen.toInt()}" +
+            " lockY=${nsslYSet?.joinToString() ?: "none"} ($lockYWhy)" +
             (if (boundsInjector?.get() == null) " (not given yet)" else "")
 
     /**
@@ -920,8 +1049,46 @@ object MiniPlayerRuntime {
     /** The pending retries of scheduleInstall, so a retirement can take them back. */
     private var installTask: Runnable? = null
 
+    /** Last time a detached shortcut row asked for a rebind, to keep preDraw from scanning every frame. */
+    private var lastRebindAt = 0L
+
+    private fun releaseHeld(host: ViewGroup, h: Held) {
+        h.listener?.let { runCatching { Gen.unattachState(host, it) } }
+        h.shortcutDetach?.let { l ->
+            runCatching { Gen.unattachState(h.left, l) }
+            runCatching { Gen.unattachState(h.right, l) }
+        }
+        runCatching { h.controller.destroy() }
+    }
+
+    /** Whether [view] is currently attached inside [host]'s view hierarchy (not a stale detached copy). */
+    private fun isLiveInHost(view: View, host: ViewGroup): Boolean {
+        if (!view.isAttachedToWindow) return false
+        var cur: View? = view
+        while (cur != null) {
+            if (cur === host) return true
+            cur = cur.parent as? View
+        }
+        return false
+    }
+
+    /**
+     * SystemUI can swap or rebuild keyguard_shortcut_layout inside the same shade window without
+     * firing addShortcutViews again. Re-resolve live shortcut views under [host] with a short
+     * throttle so a detached layout cannot pin the capsule at y=0 or hide the shortcut discs.
+     */
+    internal fun onShortcutsDetached(host: ViewGroup) {
+        if (!host.isAttachedToWindow) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastRebindAt < 500L) return
+        lastRebindAt = now
+        // Always post asynchronously: callers include OnPreDrawListener and onViewDetachedFromWindow,
+        // where tearing down/rebuilding views and ViewTreeObserver listeners synchronously is unsafe.
+        scheduleInstall(host, lastShortcutController?.get(), immediate = false)
+    }
+
     /** The shortcut row has just been built: the pill goes between its two buttons. */
-    private fun scheduleInstall(root: View, shortcutController: Any?) {
+    private fun scheduleInstall(root: View, shortcutController: Any?, immediate: Boolean = true) {
         lastRoot = WeakReference(root)
         lastShortcutController = shortcutController?.let(::WeakReference)
         // Through Gen, not root.post: a retry left on the OEM view's handler runs after the
@@ -933,7 +1100,7 @@ object MiniPlayerRuntime {
                 .onFailure { Xp.w("MCMini: attach failed: $it") }
         }
         installTask = task
-        task.run()
+        if (immediate) task.run()
         Gen.post(task)
         Gen.postDelayed(task, 250L)
     }
@@ -944,38 +1111,53 @@ object MiniPlayerRuntime {
         val host = root.rootView as? ViewGroup ?: return
         val old = synchronized(controllers) { controllers[host] }
         if (!MiniPlayerConfig.anyEnabled(config)) {
-            old?.controller?.destroy()
-            old?.listener?.let { Gen.unattachState(host, it) }
+            if (old != null) releaseHeld(host, old)
             synchronized(controllers) { controllers.remove(host) }
             return
         }
-        val (left, right) = resolveShortcuts(shortcutController) ?: findShortcuts(root) ?: return
+        // MiuiShortcutController.getShortcutView can hand back a detached shortcut layout after
+        // SystemUI rebuilds keyguard_shortcut_layout. Only accept views live inside host, falling
+        // back to the attached tree under root and then host.
+        val (left, right) = resolveShortcuts(shortcutController)
+            ?.takeIf { (l, r) -> l !== r && isLiveInHost(l, host) && isLiveInHost(r, host) }
+            ?: findShortcuts(root, host)
+            ?: (if (root !== host) findShortcuts(host, host) else null)
+            ?: return
         if (left === right) return
         if (old != null && old.left === left && old.right === right) {
             old.controller.refresh()
             return
         }
-        old?.controller?.destroy()
-        // The row can be rebuilt under the same root (the keyguard keeps its window), and the
-        // old listener only leaves on detach - which then never comes. Take it back here, or
-        // every rebuild leaves one behind and pins the views it holds.
-        old?.listener?.let { Gen.unattachState(host, it) }
+        if (old != null) releaseHeld(host, old)
         val controller = MiniPlayerController(host, left, right, prefs(root.context),
             loader ?: root.context.classLoader)
+        val shortcutDetach = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                val live = synchronized(controllers) { controllers[host]?.controller === controller }
+                if (live && host.isAttachedToWindow) onShortcutsDetached(host)
+            }
+        }
         val listener = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
-                synchronized(controllers) {
-                    if (controllers[host]?.controller === controller) controllers.remove(host)
+                val removed = synchronized(controllers) {
+                    val cur = controllers[host]
+                    if (cur?.controller === controller) controllers.remove(host) else null
                 }
-                controller.destroy()
-                Gen.unattachState(host, this)
+                if (removed != null) {
+                    releaseHeld(host, removed)
+                } else {
+                    Gen.unattachState(host, this)
+                }
             }
         }
         synchronized(controllers) {
-            controllers[host] = Held(left, right, controller, listener)
+            controllers[host] = Held(left, right, controller, listener, shortcutDetach)
         }
         Gen.attachState(host, listener)
+        Gen.attachState(left, shortcutDetach)
+        Gen.attachState(right, shortcutDetach)
     }
 
     private fun resolveShortcuts(controller: Any?): Pair<View, View>? = runCatching {
@@ -990,18 +1172,33 @@ object MiniPlayerRuntime {
         left to right
     }.getOrNull()
 
-    private fun findShortcuts(root: View): Pair<View, View>? {
-        var left: View? = null
-        var right: View? = null
+    private fun findShortcuts(root: View, host: ViewGroup): Pair<View, View>? {
+        val res = root.resources
+        val pkg = root.context.packageName
+        val leftId = res.getIdentifier("shortcut_view_left", "id", pkg)
+        val rightId = res.getIdentifier("shortcut_view_right", "id", pkg)
+        val leftLayoutId = res.getIdentifier("shortcut_view_left_layout", "id", pkg)
+        val rightLayoutId = res.getIdentifier("shortcut_view_right_layout", "id", pkg)
+        if (leftId == 0 && leftLayoutId == 0 || rightId == 0 && rightLayoutId == 0) return null
+        var leftView: View? = null
+        var rightView: View? = null
+        var leftLayout: View? = null
+        var rightLayout: View? = null
         fun visit(view: View) {
-            val name = runCatching { view.resources.getResourceEntryName(view.id) }.getOrNull()
-            if (name == "shortcut_view_left_layout") left = view
-            if (name == "shortcut_view_right_layout") right = view
+            val id = view.id
+            if (id != View.NO_ID) {
+                when (id) {
+                    leftId -> if (isLiveInHost(view, host)) leftView = view
+                    rightId -> if (isLiveInHost(view, host)) rightView = view
+                    leftLayoutId -> if (isLiveInHost(view, host)) leftLayout = view
+                    rightLayoutId -> if (isLiveInHost(view, host)) rightLayout = view
+                }
+            }
             if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
         }
         visit(root)
-        val l = left ?: return null
-        val r = right ?: return null
+        val l = leftView ?: leftLayout ?: return null
+        val r = rightView ?: rightLayout ?: return null
         return l to r
     }
 

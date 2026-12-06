@@ -121,6 +121,10 @@ internal class MiniPlayerController(
     private var clockTopAsked = Float.NaN
 
     private val preDraw = ViewTreeObserver.OnPreDrawListener { android.os.Trace.beginSection("MC islandsPreDraw"); try {
+        if (destroyed) return@OnPreDrawListener true
+        if (!inHost(left) || !inHost(right)) {
+            MiniPlayerRuntime.onShortcutsDetached(host)
+        }
         stackHost.holdKept()
         groupMotion.holdRows()
         // The rows can settle after the stack last told the clock where they are - a row let out
@@ -2558,6 +2562,7 @@ internal class MiniPlayerController(
         val config = this.config
         val enabled = config.getBoolean(MiniPlayerConfig.ENABLED)
         val current = controller
+        MiniPlayerScene.reconcile(Main.keyguardLocked(), Main.onKeyguardNow())
         // Any island at all: the music, or a notification.
         val sessionUsable = islandKeys.isNotEmpty()
         // Unlocking, the keyguard says it is going away on the first frame of its fade-out.
@@ -2883,9 +2888,20 @@ internal class MiniPlayerController(
      */
     private fun switchedOff(button: View): Boolean = button.visibility == View.GONE
 
-    /** A button the row is laid out by: switched on, and laid out. */
+    /** Whether [v] is still attached inside [host], so restOrigin walks all the way to host. */
+    private fun inHost(v: View): Boolean {
+        if (!v.isAttachedToWindow) return false
+        var cur: View? = v
+        while (cur != null) {
+            if (cur === host) return true
+            cur = cur.parent as? View
+        }
+        return false
+    }
+
+    /** A button the row is laid out by: switched on, attached in host, and laid out. */
     private fun placesRow(button: View): Boolean =
-        !switchedOff(button) && button.width > 0 && button.height > 0
+        !switchedOff(button) && inHost(button) && button.width > 0 && button.height > 0
 
     /**
      * The row's height on the screen: the buttons', or where one switched off was laid out
@@ -2899,8 +2915,8 @@ internal class MiniPlayerController(
             l != null && r != null -> (l[1] + r[1]) / 2f
             l != null -> l[1]
             r != null -> r[1]
-            left.height > 0 -> restCentre(left)[1]
-            right.height > 0 -> restCentre(right)[1]
+            inHost(left) && left.height > 0 -> restCentre(left)[1]
+            inHost(right) && right.height > 0 -> restCentre(right)[1]
             else -> null
         }
         if (y != null) {
@@ -2932,6 +2948,12 @@ internal class MiniPlayerController(
      * the span between the buttons counts across: the row never reaches past them. Under a
      * switch (MiniPlayerConfig.FOD_LIFT); off, the row stays put and only the touches that start
      * on the sensor are still left to it.
+     *
+     * The keyguard's cards are kept above the lifted row by the stack's own bottom and the
+     * keyguard's lock Y ([stackFloor], MiniPlayerRuntime.applyKeyguardLockY) - both moved by the
+     * same amount, so the list, the fold and the count all read one value. The row is not laid
+     * out against the cards: their bottom is what those two values move, and reading it here
+     * would climb a little on every relayout.
      */
     private fun liftOffFingerprint(centerY: Float, height: Int, l: FloatArray?, r: FloatArray?): Float {
         if (!config.optBoolean(MiniPlayerConfig.FOD_LIFT, true)) return centerY
@@ -2943,6 +2965,9 @@ internal class MiniPlayerController(
         val top = centerY - height / 2f
         val bottom = centerY + height / 2f
         if (bottom + margin <= fod.top || top - margin >= fod.bottom) return centerY
+        // Off the sensor only: the cards are kept off by the stack's bottom and the keyguard's
+        // lock Y (stackFloor, applyKeyguardLockY). Reading their bottom here would chase the
+        // value the lift itself moves, and the row would climb on every relayout.
         val lifted = fod.top - margin - height / 2f
         if (lifted != fodLiftedTo) {
             fodLiftedTo = lifted
@@ -2978,6 +3003,9 @@ internal class MiniPlayerController(
         val stackTop = stackTopInHost() ?: return null
         return lifted - height / 2f - dp(FOD_MARGIN_DP) - stackTop
     }
+
+    /** [stackFloor] in the host's coordinates, as the keyguard's notification bottom is. */
+    fun stackFloorScreen(): Float? = stackFloor()?.let { it + (stackTopInHost() ?: 0f) }
 
     /**
      * The stack's top in the host, as laid out: SystemUI's bottom is a layout position, and the

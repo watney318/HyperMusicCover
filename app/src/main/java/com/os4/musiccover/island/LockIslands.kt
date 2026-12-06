@@ -90,6 +90,9 @@ internal object LockIslands {
      * draws the template dark); and what it does, a Notification.Action kept in the extras'
      * miui.focus.actions or an intent URI of [intentType] 1 activity, 2 broadcast, 3 service.
      * [index] is its place in the row (focus_button_icon1, 2, 3), whose own button a tap presses.
+     * [textButton] those the template gave in its textButton array, which the plugin draws with
+     * ModuleTextButton4ViewHolder: its words only, no picture, and a row button named
+     * focus_button_container_action1, 2, 3 (not the actions array's own one, with no number).
      */
     class Button(
         val index: Int,
@@ -107,6 +110,7 @@ internal object LockIslands {
         val type: Int = 0,
         val titleColor: Int? = null,
         val progress: Progress? = null,
+        val textButton: Boolean = false,
     )
 
     /**
@@ -515,7 +519,7 @@ internal object LockIslands {
                     "'${it.title.take(20)}'/'${it.text.take(20)}' icon=${it.icon?.javaClass?.simpleName}<${it.iconFrom}> " +
                     "anim=${it.anim?.let { a -> "${a.src}/${a.autoplay}/row=${a.row.get() != null}" }} " +
                     (it.live?.let { l -> "live=${l.id} " } ?: "") +
-                    "btn=${it.buttons.joinToString("/") { b -> "${b.index}:t${b.type}:${b.iconName}" }}}" else "")
+                    "btn=${it.buttons.joinToString("/") { b -> "${b.index}:t${b.type}${if (b.textButton) "T" else ""}:${b.iconName}" }}}" else "")
         } + (if (creationUnreadable) " creation=unreadable" else "") +
         (if (nativeStack) " || ${NumState.describe()}" else "")
 
@@ -1443,8 +1447,17 @@ internal object LockIslands {
             "chatInfo" -> named(info, "picProfileDark", "picProfile")
             else -> named(info, "picFunction")
         }.filter { it.name.isNotEmpty() }
-        Template(html(str(info, "title")),
-            html(str(info, "content").ifEmpty { str(info, "subContent") }), timer, pics + ticker(v2))
+        val title = html(str(info, "title"))
+        val rawContent = html(str(info, "content").ifEmpty { str(info, "subContent") })
+        // Super-island payloads carry pill-sized copy in param_island.bigIslandArea alongside full
+        // shade-card copy in iconTextInfo.content. Fall back to it only when rawContent overflows.
+        val big = v2.optJSONObject("param_island")?.optJSONObject("bigIslandArea")
+        val islandSummary = listOfNotNull(
+            big?.optJSONObject("textInfo"),
+            big?.optJSONObject("imageTextInfoRight")?.optJSONObject("textInfo"),
+        ).firstNotNullOfOrNull { t -> str(t, "title").takeIf { it.isNotEmpty() } }?.let(::html)
+        val content = FocusCompactSummary.chooseContent(title, rawContent, islandSummary)
+        Template(title, content, timer, pics + ticker(v2))
     }.getOrNull()
 
     /**
@@ -1636,33 +1649,58 @@ internal object LockIslands {
         @Suppress("DEPRECATION")
         fun picture(name: String?) = name?.let { pics?.get(it) as? android.graphics.drawable.Icon }
         val out = ArrayList<Button>()
-        if (list != null) {
-            for (i in 0 until list.length()) {
-                val o = list.optJSONObject(i) ?: continue
-                val key = str(o, "action")
-                @Suppress("DEPRECATION")
-                val action = if (key.isEmpty()) null else bundle?.get(key) as? Notification.Action
-                val uri = str(o, "actionIntent").ifEmpty { null }
-                if (action == null && uri == null) continue
-                val name = str(o, "actionIconDark").ifEmpty { str(o, "actionIcon") }
-                    .ifEmpty { action?.extras?.getString("icon_name").orEmpty() }.ifEmpty { key }.ifEmpty { null }
-                val ring = o.optJSONObject("progressInfo")?.let { pi ->
-                    Progress(pi.optInt("progress", 0), pi.optBoolean("isAutoProgress", false),
-                        pi.optBoolean("isCCW", false), color(pi, "colorProgressDark", "colorProgress"),
-                        color(pi, "colorProgressEndDark", "colorProgressEnd"))
-                }
-                out += Button(i, name, str(o, "actionTitle").ifEmpty { null } ?: action?.title, action, uri,
-                    o.optInt("actionIntentType", 1), color(o, "actionBgColorDark", "actionBgColor"),
-                    color(o, "actionBgPressColorDark", "actionBgPressColor"), picture(name), row, sbn.postTime,
-                    o.optInt("type", 0), color(o, "actionTitleColorDark", "actionTitleColor"), ring)
+        fun parse(o: org.json.JSONObject, i: Int, text: Boolean) {
+            val key = str(o, "action")
+            @Suppress("DEPRECATION")
+            val action = if (key.isEmpty()) null else bundle?.get(key) as? Notification.Action
+            val uri = str(o, "actionIntent").ifEmpty { null }
+            if (action == null && uri == null) return
+            // A textButton has no picture: the plugin draws its words through
+            // ModuleTextButton4ViewHolder, which never looks at an icon. An app may still hang
+            // one on its Notification.Action for the ordinary notification (OppoPods puts
+            // android.R.drawable.ic_delete on 断开连接), and reading it here drew a red cross
+            // where the row has words (2026-11-30).
+            val name = if (text) null else str(o, "actionIconDark").ifEmpty { str(o, "actionIcon") }
+                .ifEmpty { action?.extras?.getString("icon_name").orEmpty() }.ifEmpty { key }.ifEmpty { null }
+            val ring = o.optJSONObject("progressInfo")?.let { pi ->
+                Progress(pi.optInt("progress", 0), pi.optBoolean("isAutoProgress", false),
+                    pi.optBoolean("isCCW", false), color(pi, "colorProgressDark", "colorProgress"),
+                    color(pi, "colorProgressEndDark", "colorProgressEnd"))
             }
+            out += Button(i, name, str(o, "actionTitle").ifEmpty { null } ?: action?.title, action, uri,
+                o.optInt("actionIntentType", 1), color(o, "actionBgColorDark", "actionBgColor"),
+                color(o, "actionBgPressColorDark", "actionBgPressColor"), picture(name), row, sbn.postTime,
+                if (text) 2 else o.optInt("type", 0), color(o, "actionTitleColorDark", "actionTitleColor"),
+                ring, text)
+        }
+        val textList = root.optJSONObject("param_v2")?.optJSONArray("textButton")
+        if (list != null || textList != null) {
+            list?.let { for (i in 0 until it.length()) it.optJSONObject(i)?.let { o -> parse(o, i, false) } }
+            // The text ones after the actions, where the template lays them out. The pill gives
+            // its play button to the last and its second to the one before, so an app that only
+            // has text buttons keeps their order there (2026-11-30).
+            textList?.let { for (i in 0 until it.length()) it.optJSONObject(i)?.let { o -> parse(o, i, true) } }
         } else if (bundle != null) {
             // Protocol 1 names no buttons: its actions are the bundle's, in their keys' order.
             for (key in bundle.keySet().sorted()) {
                 @Suppress("DEPRECATION")
                 val action = bundle.get(key) as? Notification.Action ?: continue
                 val name = action.extras?.getString("icon_name") ?: key
-                out += Button(out.size, name, action.title, action, null, 1, null, null, picture(name), row, sbn.postTime)
+                // getIcon(), not .icon: the latter is the old int field. Through a nullable
+                // variable, so a missing picture still reads as one.
+                @Suppress("DEPRECATION")
+                val drawn: android.graphics.drawable.Icon? = action.getIcon()
+                val hasPicture = picture(name) != null || drawn != null
+                out += if (!hasPicture && !action.title.isNullOrEmpty()) {
+                    // Words to show and nothing to draw: its words rather than a blank button.
+                    // No row button to press - the template never named this action, so a tap
+                    // sends the action itself.
+                    Button(out.size, null, action.title, action, null, 1, null, null, null,
+                        WeakReference<View?>(null), sbn.postTime, 2)
+                } else {
+                    Button(out.size, name, action.title, action, null, 1, null, null,
+                        picture(name), row, sbn.postTime)
+                }
             }
         }
         out
