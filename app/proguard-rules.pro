@@ -43,4 +43,9 @@
 # call with a NoSuchMethodError that only shows up on a device.
 -keep class kotlin.** { *; }
 
+# HyperLight's notification material hooks match target views by substring
+# "NotificationBackgroundView" on Class.getName(), while its NSSL-only liquid glass hook
+# checks exact FQN equality against SystemUI's NotificationBackgroundView.
+-keepnames class com.os4.musiccover.island.IslandNotificationBackgroundView
+
 -repackageclasses

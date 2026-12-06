@@ -7,8 +7,12 @@ import org.json.JSONObject
 /** Portable settings for the HyperChanger lockscreen mini player. */
 object MiniPlayerConfig {
     /** Sent by SystemUI so the settings app can reject an older loaded module. */
-    const val SCHEMA_VERSION = 9
+    const val SCHEMA_VERSION = 10
     const val ENABLED = "enabled"
+    /** Soft-glass discs behind the left and right keyguard shortcut buttons (ShortcutDiscs). */
+    const val SHORTCUT_DISCS = "shortcutDiscs"
+    /** Use notification shade bright glass parameters when HyperLight glass unification is off. */
+    const val SHADE_GLASS = "shadeGlass"
     const val WIDTH = "widthDp"
     const val HEIGHT_RADIUS = "heightRadiusDp"
     const val ART_RADIUS = "artRadiusDp"
@@ -48,11 +52,13 @@ object MiniPlayerConfig {
     /** The row lifted off a low under-display fingerprint sensor (MiniPlayerRuntime.fingerprintArea, #66). */
     const val FOD_LIFT = "fodLift"
 
-    private val switches = setOf(ENABLED, ADAPTIVE_WIDTH, NAV_KEEP_ON, FOD_LIFT,
-        NORMALS_IN_STACK, STATUS_AT_DATE)
+    private val switches = setOf(ENABLED, SHORTCUT_DISCS, SHADE_GLASS, ADAPTIVE_WIDTH,
+        NAV_KEEP_ON, FOD_LIFT, NORMALS_IN_STACK, STATUS_AT_DATE)
 
     private val defaults = linkedMapOf<String, Any>(
         ENABLED to false,
+        SHORTCUT_DISCS to false,
+        SHADE_GLASS to false,
         WIDTH to 221f,
         HEIGHT_RADIUS to DEFAULT_HEIGHT_DP / 2f,
         ART_RADIUS to 12f,
@@ -101,6 +107,10 @@ object MiniPlayerConfig {
             } else if (key == STYLE) {
                 runCatching { input.getInt(key) }.getOrDefault(STYLE_ROW)
                     .takeIf { it == STYLE_ROW || it == STYLE_STACK } ?: STYLE_ROW
+            } else if (key == SHORTCUT_DISCS) {
+                // Installs upgrading from before shortcutDiscs existed keep discs matching enabled.
+                if (input.has(SHORTCUT_DISCS)) runCatching { input.getBoolean(SHORTCUT_DISCS) }.getOrDefault(false)
+                else runCatching { input.getBoolean(ENABLED) }.getOrDefault(false)
             } else if (key == ENABLED || key == ADAPTIVE_WIDTH ||
                 key == MEDIA_COLLAPSED_DEFAULT ||
                 key == GROUP_NOTIFICATIONS_BY_APP || key in switches) {
@@ -111,6 +121,9 @@ object MiniPlayerConfig {
         }
         return out.toString()
     }
+
+    @JvmStatic fun anyEnabled(config: JSONObject): Boolean =
+        config.optBoolean(ENABLED) || config.optBoolean(SHORTCUT_DISCS)
 
     @JvmStatic fun fromPreferences(prefs: SharedPreferences): String =
         normalizedJson(prefs.getString("config", null))

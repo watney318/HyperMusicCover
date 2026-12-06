@@ -2325,18 +2325,38 @@ internal class MiniPlayerController(
             config = JSONObject(MiniPlayerConfig.fromPreferences(prefs))
             if (wasStacked != stackedStyle()) shortcutDiscs.squeeze.reset()
             configuredHeightDp = MiniPlayerConfig.visibleHeightDp(config.toString())
+            IslandMaterial.setShadeGlass(config.optBoolean(MiniPlayerConfig.SHADE_GLASS))
         }
         val config = this.config
         forceHeaderRefresh = true
         val enabled = config.getBoolean(MiniPlayerConfig.ENABLED)
         if (!enabled) MiniPlayerRuntime.resetDynamicChoice("feature disabled")
         if (!enabled) {
+            runCatching { controller?.let { Gen.unsessionCallback(it, sessionSource.mediaListener) } }
+            sessionSource.followLive(null)
+            controller = null
+            cachedCover = null
+            binding.thumbShown = null
+            lastTrack = ""
+            morph?.cancel()
+            if (spreadMotion.spread != null) {
+                spreadMotion.spread?.items?.forEach { it.morph?.cancel() }
+                spreadMotion.spread = null
+                LockIslands.setSpread(false, folded = true)
+            }
+            appearMotion.endAppear()
+            endRow()
             islandKeys = emptyList()
+            selectedIsland = null
+            smallKey = null
             player?.visibility = View.GONE
             hideSmallIsland()
             LockIslands.setActive(false)
             LockIslands.stopFolding()
             restoreHeader()
+            updateVisibility()
+            shortcutDiscs.updateDiscs()
+            binding.applyInk()
             return
         }
         // Active-session lists can be momentarily empty while a player advances its queue. Keep a
@@ -2569,8 +2589,10 @@ internal class MiniPlayerController(
         // The discs are the lock screen's, not the row's: with no island at all - no music, no
         // notification, or the last one pulled out as its row - the torch and camera kept losing
         // their glass (2026-09-25, and #10/#17 after it). They stay wherever the row could be.
-        shortcutDiscs.discsWanted = enabled && !MiniPlayerScene.effectivelyGoingAway && Main.keyguardLocked()
-        shortcutDiscs.rowWanted = keyguardOwned || shortcutDiscs.discsWanted && LockIslands.releasedKeys().isNotEmpty()
+        val discsEnabled = config.optBoolean(MiniPlayerConfig.SHORTCUT_DISCS)
+        shortcutDiscs.discsWanted = discsEnabled && !MiniPlayerScene.effectivelyGoingAway && Main.keyguardLocked()
+        shortcutDiscs.rowWanted = keyguardOwned || enabled && shortcutDiscs.discsWanted && LockIslands.releasedKeys().isNotEmpty()
+        if (!shortcutDiscs.discsWanted) shortcutDiscs.updateDiscs()
         // The control centre stands in for the lock screen's scene block, not for the row being
         // presentable at all. Tapped into the cover, the music is still the pill's choice - the
         // scene only borrows the card - so pulling the centre down put the pill up beside the
@@ -2945,6 +2967,7 @@ internal class MiniPlayerController(
      */
     fun stackFloor(): Float? {
         if (host.width <= 0 || host.height <= 0) return null
+        if (!config.optBoolean(MiniPlayerConfig.ENABLED)) return null
         if (!config.optBoolean(MiniPlayerConfig.FOD_LIFT, true)) return null
         val l = if (placesRow(left)) restCentre(left) else null
         val r = if (placesRow(right)) restCentre(right) else null

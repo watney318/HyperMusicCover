@@ -95,6 +95,7 @@ private fun MiniPlayerPage(blur: Boolean, refreshKey: Int, onBack: () -> Unit) {
     }
 
     val on = config.optBoolean(MiniPlayerConfig.ENABLED)
+    val discsOn = config.optBoolean(MiniPlayerConfig.SHORTCUT_DISCS)
 
     PageScaffold(title = stringResource(R.string.mini_page_title), isBlurEnabled = blur,
         onBack = onBack) {
@@ -116,24 +117,29 @@ private fun MiniPlayerPage(blur: Boolean, refreshKey: Int, onBack: () -> Unit) {
                     },
                     checked = on, enabled = ready,
                     onCheckedChange = { push(MiniPlayerConfig.ENABLED, it) })
+                SwitchPreference(title = stringResource(R.string.mini_shortcut_discs),
+                    summary = stringResource(R.string.mini_shortcut_discs_summary),
+                    checked = discsOn, enabled = ready,
+                    onCheckedChange = { push(MiniPlayerConfig.SHORTCUT_DISCS, it) })
             }
         }
         item(key = "sections") {
-            // Everything else folds away under the master switch (FoldUnder), in three sections
-            // as the settings and shade pages have theirs: how the islands look, which
-            // notifications they take, and the rest (2026-10-14; one card of eight rows before).
-            FoldUnder(on, settled = ready) {
+            // Everything else folds away under the two master switches (FoldUnder), in three
+            // sections as the settings and shade pages have theirs.
+            FoldUnder(on || discsOn, settled = ready) {
                 Column {
                     SmallTitle(text = stringResource(R.string.mini_section_look))
                     AppCard(Modifier.nextCard()) {
-                        AppDropdownPreference(
-                            title = stringResource(R.string.mini_style),
-                            items = listOf(stringResource(R.string.mini_style_row), stringResource(R.string.mini_style_stack)),
-                            selectedIndex = config.optInt(MiniPlayerConfig.STYLE, MiniPlayerConfig.STYLE_ROW)
-                                .coerceIn(MiniPlayerConfig.STYLE_ROW, MiniPlayerConfig.STYLE_STACK),
-                            enabled = ready,
-                            onSelectedIndexChange = { push(MiniPlayerConfig.STYLE, it) },
-                        )
+                        FoldUnder(on, settled = ready) {
+                            AppDropdownPreference(
+                                title = stringResource(R.string.mini_style),
+                                items = listOf(stringResource(R.string.mini_style_row), stringResource(R.string.mini_style_stack)),
+                                selectedIndex = config.optInt(MiniPlayerConfig.STYLE, MiniPlayerConfig.STYLE_ROW)
+                                    .coerceIn(MiniPlayerConfig.STYLE_ROW, MiniPlayerConfig.STYLE_STACK),
+                                enabled = ready,
+                                onSelectedIndexChange = { push(MiniPlayerConfig.STYLE, it) },
+                            )
+                        }
                         // The height slider sizes the island and the shortcut discs together. The
                         // pill's width and artwork radius remain fixed.
                         ValueSlider(
@@ -150,60 +156,68 @@ private fun MiniPlayerPage(blur: Boolean, refreshKey: Int, onBack: () -> Unit) {
                                 push(MiniPlayerConfig.HEIGHT_RADIUS, heightDraft.roundToInt() / 2f)
                             },
                         )
-                        // A switch was here and is gone: the islands take the ordinary notification's
-                        // colours and soft glass and there is nothing to turn off. See
-                        // MiniPlayerConfig.NOTIFICATION_MATERIAL.
-                        SwitchPreference(title = stringResource(R.string.mini_widen),
-                            checked = config.optBoolean(MiniPlayerConfig.ADAPTIVE_WIDTH),
+                        SwitchPreference(title = stringResource(R.string.mini_shade_glass),
+                            summary = stringResource(R.string.mini_shade_glass_summary),
+                            checked = config.optBoolean(MiniPlayerConfig.SHADE_GLASS),
                             enabled = ready,
-                            onCheckedChange = { push(MiniPlayerConfig.ADAPTIVE_WIDTH, it) })
-                    }
-                    SmallTitle(text = stringResource(R.string.mini_section_notifications))
-                    AppCard(Modifier.nextCard()) {
-                        // Above the grouping it switches off: with ordinary notifications staying
-                        // in the system list there is nothing for that row to group.
-                        SwitchPreference(title = stringResource(R.string.mini_normals_in_stack),
-                            checked = config.optBoolean(MiniPlayerConfig.NORMALS_IN_STACK, true),
-                            enabled = ready,
-                            onCheckedChange = { push(MiniPlayerConfig.NORMALS_IN_STACK, it) })
-                        // Only while it can actually work. The module wants ordinary notifications
-                        // on the islands and the stacked style, and feeds LockIslands.setGroupByApp
-                        // the same three conditions, so outside them a row here could not be moved
-                        // and would not say why.
-                        FoldUnder(
-                            !config.optBoolean(MiniPlayerConfig.NORMALS_IN_STACK, true) &&
-                                config.optInt(MiniPlayerConfig.STYLE) == MiniPlayerConfig.STYLE_STACK,
-                            settled = ready,
-                        ) {
-                            SwitchPreference(title = stringResource(R.string.mini_group_by_app),
-                                summary = stringResource(R.string.mini_group_by_app_summary),
-                                checked = config.optBoolean(MiniPlayerConfig.GROUP_NOTIFICATIONS_BY_APP),
+                            onCheckedChange = { push(MiniPlayerConfig.SHADE_GLASS, it) })
+                        FoldUnder(on, settled = ready) {
+                            SwitchPreference(title = stringResource(R.string.mini_widen),
+                                checked = config.optBoolean(MiniPlayerConfig.ADAPTIVE_WIDTH),
                                 enabled = ready,
-                                onCheckedChange = { push(MiniPlayerConfig.GROUP_NOTIFICATIONS_BY_APP, it) })
+                                onCheckedChange = { push(MiniPlayerConfig.ADAPTIVE_WIDTH, it) })
                         }
                     }
-                    SmallTitle(text = stringResource(R.string.mini_section_other))
-                    AppCard(Modifier.nextCard()) {
-                        // A switch was here and is gone: the shortcuts always go with the
-                        // full-screen doze now. See MiniPlayerConfig.HIDE_AOD_SHORTCUTS.
-                        // A switch was here and is gone: a long line scrolls once and rests cut.
-                        // See MiniPlayerView.scrollOnce.
-                        SwitchPreference(title = stringResource(R.string.mini_nav_keep_on),
-                            summary = stringResource(R.string.mini_nav_keep_on_summary),
-                            checked = config.optBoolean(MiniPlayerConfig.NAV_KEEP_ON),
-                            enabled = ready,
-                            onCheckedChange = { push(MiniPlayerConfig.NAV_KEEP_ON, it) })
-                        // Off puts 勿扰, charging and the like back at the bottom, where the OEM
-                        // keeps them and the pill can cover them (DateStatus).
-                        SwitchPreference(title = stringResource(R.string.mini_status_at_date),
-                            summary = stringResource(R.string.mini_status_at_date_summary),
-                            checked = config.optBoolean(MiniPlayerConfig.STATUS_AT_DATE, true),
-                            enabled = ready,
-                            onCheckedChange = { push(MiniPlayerConfig.STATUS_AT_DATE, it) })
-                        SwitchPreference(title = stringResource(R.string.mini_fod_lift),
-                            checked = config.optBoolean(MiniPlayerConfig.FOD_LIFT),
-                            enabled = ready,
-                            onCheckedChange = { push(MiniPlayerConfig.FOD_LIFT, it) })
+                    FoldUnder(on, settled = ready) {
+                        Column {
+                            SmallTitle(text = stringResource(R.string.mini_section_notifications))
+                            AppCard(Modifier.nextCard()) {
+                                // Above the grouping it switches off: with ordinary notifications staying
+                                // in the system list there is nothing for that row to group.
+                                SwitchPreference(title = stringResource(R.string.mini_normals_in_stack),
+                                    checked = config.optBoolean(MiniPlayerConfig.NORMALS_IN_STACK, true),
+                                    enabled = ready,
+                                    onCheckedChange = { push(MiniPlayerConfig.NORMALS_IN_STACK, it) })
+                                // Only while it can actually work. The module wants ordinary notifications
+                                // on the islands and the stacked style, and feeds LockIslands.setGroupByApp
+                                // the same three conditions, so outside them a row here could not be moved
+                                // and would not say why.
+                                FoldUnder(
+                                    !config.optBoolean(MiniPlayerConfig.NORMALS_IN_STACK, true) &&
+                                        config.optInt(MiniPlayerConfig.STYLE) == MiniPlayerConfig.STYLE_STACK,
+                                    settled = ready,
+                                ) {
+                                    SwitchPreference(title = stringResource(R.string.mini_group_by_app),
+                                        summary = stringResource(R.string.mini_group_by_app_summary),
+                                        checked = config.optBoolean(MiniPlayerConfig.GROUP_NOTIFICATIONS_BY_APP),
+                                        enabled = ready,
+                                        onCheckedChange = { push(MiniPlayerConfig.GROUP_NOTIFICATIONS_BY_APP, it) })
+                                }
+                            }
+                            SmallTitle(text = stringResource(R.string.mini_section_other))
+                            AppCard(Modifier.nextCard()) {
+                                // A switch was here and is gone: the shortcuts always go with the
+                                // full-screen doze now. See MiniPlayerConfig.HIDE_AOD_SHORTCUTS.
+                                // A switch was here and is gone: a long line scrolls once and rests cut.
+                                // See MiniPlayerView.scrollOnce.
+                                SwitchPreference(title = stringResource(R.string.mini_nav_keep_on),
+                                    summary = stringResource(R.string.mini_nav_keep_on_summary),
+                                    checked = config.optBoolean(MiniPlayerConfig.NAV_KEEP_ON),
+                                    enabled = ready,
+                                    onCheckedChange = { push(MiniPlayerConfig.NAV_KEEP_ON, it) })
+                                // Off puts 勿扰, charging and the like back at the bottom, where the OEM
+                                // keeps them and the pill can cover them (DateStatus).
+                                SwitchPreference(title = stringResource(R.string.mini_status_at_date),
+                                    summary = stringResource(R.string.mini_status_at_date_summary),
+                                    checked = config.optBoolean(MiniPlayerConfig.STATUS_AT_DATE, true),
+                                    enabled = ready,
+                                    onCheckedChange = { push(MiniPlayerConfig.STATUS_AT_DATE, it) })
+                                SwitchPreference(title = stringResource(R.string.mini_fod_lift),
+                                    checked = config.optBoolean(MiniPlayerConfig.FOD_LIFT),
+                                    enabled = ready,
+                                    onCheckedChange = { push(MiniPlayerConfig.FOD_LIFT, it) })
+                            }
+                        }
                     }
                 }
             }

@@ -35,4 +35,60 @@ class MiniPlayerConfigTest {
         assertTrue(JSONObject(MiniPlayerConfig.normalizedJson(malformed.toString()))
             .getBoolean(MiniPlayerConfig.NORMALS_IN_STACK))
     }
+
+    @Test fun defaultsLeaveBothSwitchesAndShadeGlassOff() {
+        val def = JSONObject(MiniPlayerConfig.defaultJson())
+        assertFalse(def.getBoolean(MiniPlayerConfig.ENABLED))
+        assertFalse(def.getBoolean(MiniPlayerConfig.SHORTCUT_DISCS))
+        assertFalse(def.getBoolean(MiniPlayerConfig.SHADE_GLASS))
+        assertFalse(MiniPlayerConfig.anyEnabled(def))
+    }
+
+    @Test fun upgradeWithoutShortcutDiscsInheritsEnabledState() {
+        val wasOn = JSONObject(MiniPlayerConfig.normalizedJson(
+            JSONObject().put(MiniPlayerConfig.ENABLED, true).toString()))
+        assertTrue(wasOn.getBoolean(MiniPlayerConfig.ENABLED))
+        assertTrue(wasOn.getBoolean(MiniPlayerConfig.SHORTCUT_DISCS))
+
+        val wasOff = JSONObject(MiniPlayerConfig.normalizedJson(
+            JSONObject().put(MiniPlayerConfig.ENABLED, false).toString()))
+        assertFalse(wasOff.getBoolean(MiniPlayerConfig.ENABLED))
+        assertFalse(wasOff.getBoolean(MiniPlayerConfig.SHORTCUT_DISCS))
+    }
+
+    @Test fun superIslandAndShortcutDiscsAreBidirectionallyIndependent() {
+        val discsOnly = JSONObject(MiniPlayerConfig.normalizedJson(
+            JSONObject().put(MiniPlayerConfig.ENABLED, false)
+                .put(MiniPlayerConfig.SHORTCUT_DISCS, true).toString()))
+        assertFalse(discsOnly.getBoolean(MiniPlayerConfig.ENABLED))
+        assertTrue(discsOnly.getBoolean(MiniPlayerConfig.SHORTCUT_DISCS))
+        assertTrue(MiniPlayerConfig.anyEnabled(discsOnly))
+
+        val islandOnly = JSONObject(MiniPlayerConfig.normalizedJson(
+            JSONObject().put(MiniPlayerConfig.ENABLED, true)
+                .put(MiniPlayerConfig.SHORTCUT_DISCS, false).toString()))
+        assertTrue(islandOnly.getBoolean(MiniPlayerConfig.ENABLED))
+        assertFalse(islandOnly.getBoolean(MiniPlayerConfig.SHORTCUT_DISCS))
+        assertTrue(MiniPlayerConfig.anyEnabled(islandOnly))
+
+        val flippedIsland = JSONObject(MiniPlayerConfig.normalizedJson(
+            discsOnly.put(MiniPlayerConfig.ENABLED, true).toString()))
+        assertTrue(flippedIsland.getBoolean(MiniPlayerConfig.ENABLED))
+        assertTrue(flippedIsland.getBoolean(MiniPlayerConfig.SHORTCUT_DISCS))
+
+        val flippedDiscs = JSONObject(MiniPlayerConfig.normalizedJson(
+            islandOnly.put(MiniPlayerConfig.ENABLED, false).toString()))
+        assertFalse(flippedDiscs.getBoolean(MiniPlayerConfig.ENABLED))
+        assertFalse(flippedDiscs.getBoolean(MiniPlayerConfig.SHORTCUT_DISCS))
+    }
+
+    @Test fun shadeGlassPreferencePersistsAndFallsBackToFalse() {
+        val enabled = JSONObject(MiniPlayerConfig.normalizedJson(
+            JSONObject().put(MiniPlayerConfig.SHADE_GLASS, true).toString()))
+        assertTrue(enabled.getBoolean(MiniPlayerConfig.SHADE_GLASS))
+
+        val malformed = JSONObject(MiniPlayerConfig.normalizedJson(
+            JSONObject().put(MiniPlayerConfig.SHADE_GLASS, "bad").toString()))
+        assertFalse(malformed.getBoolean(MiniPlayerConfig.SHADE_GLASS))
+    }
 }

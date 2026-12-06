@@ -265,6 +265,10 @@
     <!-- The islands' page, which the features page opens. -->
     <string name="mini_page_title">Lock screen super island</string>
     <string name="mini_enabled">Enable the lock screen super island</string>
+    <string name="mini_shortcut_discs">Enable lock screen shortcut backgrounds</string>
+    <string name="mini_shortcut_discs_summary">Show soft-glass discs behind the left and right lock screen shortcuts</string>
+    <string name="mini_shade_glass">Use notification shade bright glass</string>
+    <string name="mini_shade_glass_summary">Use the notification shade\'s brighter glass parameters when glass unification is off</string>
     <string name="mini_section_look">Appearance</string>
     <string name="mini_section_notifications">Notifications</string>
     <string name="mini_section_other">Other</string>

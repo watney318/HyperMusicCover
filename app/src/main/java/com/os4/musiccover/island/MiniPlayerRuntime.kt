@@ -62,8 +62,13 @@ object MiniPlayerRuntime {
     private var hooksInstalled = false
 
     private fun prefs(context: Context): SharedPreferences = prefs
-        ?: context.applicationContext.getSharedPreferences("hmc_mini", Context.MODE_PRIVATE)
-            .also { prefs = it }
+        ?: context.applicationContext.getSharedPreferences("hmc_mini", Context.MODE_PRIVATE).also {
+            prefs = it
+            runCatching {
+                val cfg = JSONObject(MiniPlayerConfig.fromPreferences(it))
+                IslandMaterial.setShadeGlass(cfg.optBoolean(MiniPlayerConfig.SHADE_GLASS))
+            }
+        }
 
     @JvmStatic fun configJson(context: Context): String = MiniPlayerConfig.fromPreferences(prefs(context))
 
@@ -97,7 +102,11 @@ object MiniPlayerRuntime {
     @JvmStatic fun applyConfig(context: Context, raw: String?) {
         val saved = MiniPlayerConfig.apply(prefs(context), raw)
         DateStatus.configChanged()
-        val keep = JSONObject(saved).optBoolean(MiniPlayerConfig.NAV_KEEP_ON)
+        val parsed = JSONObject(saved)
+        if (IslandMaterial.setShadeGlass(parsed.optBoolean(MiniPlayerConfig.SHADE_GLASS))) {
+            bumpGeneration(BUMP_KEY)
+        }
+        val keep = parsed.optBoolean(MiniPlayerConfig.NAV_KEEP_ON)
         if (keep != navKeepOnSaved) {
             navKeepOnSaved = keep
             ImmersiveHost.navKeepOnChanged()
@@ -109,7 +118,8 @@ object MiniPlayerRuntime {
 
     private fun syncNotificationGrouping(context: Context) {
         val config = JSONObject(configJson(context))
-        LockIslands.setNormalsInStack(config.optBoolean(MiniPlayerConfig.NORMALS_IN_STACK, true))
+        LockIslands.setNormalsInStack(!config.optBoolean(MiniPlayerConfig.ENABLED) ||
+            config.optBoolean(MiniPlayerConfig.NORMALS_IN_STACK, true))
         LockIslands.setGroupByApp(config.optBoolean(MiniPlayerConfig.ENABLED) &&
             !config.optBoolean(MiniPlayerConfig.NORMALS_IN_STACK, true) &&
             config.optInt(MiniPlayerConfig.STYLE) == MiniPlayerConfig.STYLE_STACK &&
@@ -933,7 +943,7 @@ object MiniPlayerRuntime {
         syncNotificationGrouping(root.context)
         val host = root.rootView as? ViewGroup ?: return
         val old = synchronized(controllers) { controllers[host] }
-        if (!config.getBoolean(MiniPlayerConfig.ENABLED)) {
+        if (!MiniPlayerConfig.anyEnabled(config)) {
             old?.controller?.destroy()
             old?.listener?.let { Gen.unattachState(host, it) }
             synchronized(controllers) { controllers.remove(host) }
@@ -1889,9 +1899,17 @@ object MiniPlayerRuntime {
      * them over where the row is at rest (MiniCardMorph.CROSS_MS) rather than switching.
      * Read from the live container rather than written in, as the OEM's own value may change.
      */
-    private fun matchRowContainer(container: View) {
-        val row = IslandMaterial.lastRow?.get() ?: return
-        var v: View? = row.parent as? View
+    private fun matchRowContainer(container: View, rawDefaultBlur: Int) {
+        val appliedDefault = runCatching {
+            View::class.java.getMethod("getMiBackgroundBlurRadius").invoke(container) as Int
+        }.getOrDefault(0)
+        // Account for hooks (e.g. HyperLight blur scaling) so reading SharedNotificationContainer
+        // and calling setMiBackgroundBlurRadius on our container does not apply the scale twice.
+        val scale = if (rawDefaultBlur > 0 && appliedDefault > 0 && appliedDefault != rawDefaultBlur) {
+            appliedDefault.toFloat() / rawDefaultBlur.toFloat()
+        } else 1f
+        val anchor: View? = IslandMaterial.lastRow?.get() ?: stackForProbe()
+        var v: View? = anchor?.parent as? View ?: anchor
         var source: View? = null
         while (v != null) {
             val radius = runCatching { View::class.java.getMethod("getMiBackgroundBlurRadius").invoke(v) as Int }
@@ -1902,13 +1920,22 @@ object MiniPlayerRuntime {
             }
             v = v.parent as? View
         }
-        val from = source ?: return
+        if (source == null) {
+            runCatching {
+                View::class.java.getMethod("setForceSDFT", Boolean::class.javaPrimitiveType).invoke(container, true)
+            }
+            return
+        }
         runCatching {
-            val radius = View::class.java.getMethod("getMiBackgroundBlurRadius").invoke(from) as Int
-            View::class.java.getMethod("setMiBackgroundBlurRadius", Int::class.javaPrimitiveType).invoke(container, radius)
+            val targetRadius = View::class.java.getMethod("getMiBackgroundBlurRadius").invoke(source) as Int
+            if (targetRadius > 0 && targetRadius != appliedDefault) {
+                val unscaled = if (scale > 0f) (targetRadius / scale).roundToInt().coerceAtLeast(1) else targetRadius
+                View::class.java.getMethod("setMiBackgroundBlurRadius", Int::class.javaPrimitiveType)
+                    .invoke(container, unscaled)
+            }
         }.onFailure { Xp.log("MCMini: container blur radius not matched: $it") }
         runCatching {
-            val sdft = View::class.java.getMethod("getForceSDFT").invoke(from) as Boolean
+            val sdft = View::class.java.getMethod("getForceSDFT").invoke(source) as Boolean
             View::class.java.getMethod("setForceSDFT", Boolean::class.javaPrimitiveType).invoke(container, sdft)
         }.onFailure { Xp.log("MCMini: container SDFT not matched: $it") }
     }
@@ -1940,10 +1967,11 @@ object MiniPlayerRuntime {
             val util = Class.forName("com.android.systemui.statusbar.notification.utils.NotificationUtil",
                 false, classLoader)
             (view.parent as? View)?.let { container -> run {
+                val rawDefault = res.getDimensionPixelSize(id("dimen", "notification_container_blur_radius"))
                 // Blur mode 1, the notification container radius, and through the window.
                 util.getMethod("applyContainerViewBlur", Context::class.java, View::class.java,
                     Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType).invoke(null, ctx, container, 0, 0, false)
+                    Boolean::class.javaPrimitiveType).invoke(null, ctx, container, rawDefault, 0, false)
                 View::class.java.getMethod("setMiGlassBlurRadius", Int::class.javaPrimitiveType,
                     Int::class.javaPrimitiveType).invoke(container,
                     res.getDimensionPixelSize(id("dimen", "notification_glass_small_blur_max_radius")),
@@ -1952,7 +1980,7 @@ object MiniPlayerRuntime {
                     Class.forName("miuix.core.util.MiuiBlurUtils", false, classLoader)
                         .getMethod("setMiBlurWinType", View::class.java).invoke(null, container)
                 }
-                if (notificationStyle) matchRowContainer(container)
+                if (notificationStyle) matchRowContainer(container, rawDefault)
             } }
             val worn = IslandMaterial.replay(view, classLoader)
             dressedViews.add(view)
