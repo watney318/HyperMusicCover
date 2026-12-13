@@ -58,6 +58,16 @@ public interface ImmersiveScene {
      */
     void setFade(float alpha);
 
+    /**
+     * Per-frame transform pushed by LockShade (the unlocked notification shade): foreground UI
+     * translates by {@code (tx, ty)} with opacity {@code alpha}, while the ground surface fades
+     * with {@code backdropAlpha}. When {@code active} is false, all values are at rest
+     * ({@code tx=0, ty=0, alpha=1, backdropAlpha=1}).
+     */
+    default void setShadeTransform(
+            boolean active, float tx, float ty, float alpha, float backdropAlpha) {
+    }
+
     /** Take the page down: not ready any more, or the host is giving the slot up. */
     void release();
 

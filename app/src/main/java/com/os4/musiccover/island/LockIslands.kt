@@ -204,6 +204,18 @@ internal object LockIslands {
     private fun sceneOf(key: String): ImmersiveScene? =
         noteFor(key)?.let { runCatching { ImmersiveHost.sceneFor(it.pkg, it.focus, key) }.getOrNull() }
 
+    /** Whether [key] is backed by a full-screen [ImmersiveScene] (countdown, nav, transit, etc.). */
+    fun hasImmersiveScene(key: String): Boolean =
+        key != STACK_KEY && !isAppGroup(key) && sceneOf(key) != null
+
+    /** Tier 1: music or any island whose expansion opens a full-screen immersive page. */
+    fun isTier1(key: String): Boolean = IslandTierPolicy.isTier1(key, hasImmersiveScene(key))
+
+    /** Tier 2: ordinary focus notification island without a full-screen immersive page. */
+    fun isTier2Focus(key: String): Boolean =
+        key != MUSIC_ISLAND && key != STACK_KEY && !isAppGroup(key) &&
+            noteFor(key)?.focus == true && !hasImmersiveScene(key)
+
     /**
      * What a clear of [released] leaves: the open page's island, and every focus island opened
      * as its card - kept across an unlock as the page is (the user, 2026-10-24: the navigation
@@ -422,6 +434,7 @@ internal object LockIslands {
         // The unlock watch clears itself when its loop ends; the sweep deletes the continuation
         // instead, so the flag has to be cleared here or no later unlock ever watches.
         unlockWatch = false
+        sortComparatorHooked = false
     }
 
     fun install(classLoader: ClassLoader) {
@@ -492,7 +505,79 @@ internal object LockIslands {
             if (!nativeStack) return@addListener
             Gen.post { followStack("stack ${if (folded) "folded" else "opened"}") }
         }
+        installTier1OrderHook(classLoader)
     }
+
+    private var sortComparatorHooked = false
+    private var entryKeyMethod: java.lang.reflect.Method? = null
+    private var entrySectionIndexMethod: java.lang.reflect.Method? = null
+
+    /**
+     * Keeps an open Tier-1 focus notification (countdown, nav, transit) sorted above Tier-2 focus
+     * notifications within the same notification section on both lock screen and LockShade.
+     * Discovers the runtime class of ShadeListBuilder.mTopLevelComparator on first buildList so no
+     * synthetic lambda class suffix is hardcoded.
+     */
+    private fun installTier1OrderHook(classLoader: ClassLoader) {
+        val builderClass = runCatching {
+            Xp.findClass(
+                "com.android.systemui.statusbar.notification.collection.ShadeListBuilder",
+                classLoader,
+            )
+        }.getOrElse {
+            Xp.w("MCIsland: ShadeListBuilder unavailable, tier-1 focus ordering disabled: $it")
+            return
+        }
+        runCatching {
+            Xp.hookAll("sysui.island.sort_attach", builderClass, "buildList") { chain ->
+                if (!sortComparatorHooked) {
+                    sortComparatorHooked = true
+                    runCatching {
+                        val comp = Xp.getObjectField(chain.thisObject, "mTopLevelComparator")
+                        if (comp != null) {
+                            Xp.hookAll("sysui.island.sort_compare", comp.javaClass, "compare") { c ->
+                                val tier1Key = sceneKey
+                                if (tier1Key != null && (Main.keyguardShowing() || HyperLightCompat.active())) {
+                                    val override = compareTier1InSection(tier1Key, c.args.getOrNull(0), c.args.getOrNull(1))
+                                    if (override != null) return@hookAll override
+                                }
+                                c.proceed()
+                            }
+                        }
+                    }.onFailure { Xp.w("MCIsland: tier-1 comparator hook failed: $it") }
+                }
+                chain.proceed()
+            }
+        }.onFailure { Xp.w("MCIsland: ShadeListBuilder.buildList hook failed: $it") }
+    }
+
+    private fun compareTier1InSection(tier1Key: String, a: Any?, b: Any?): Int? {
+        if (a == null || b == null || a === b) return null
+        val keyA = listEntryKey(a) ?: return null
+        val keyB = listEntryKey(b) ?: return null
+        val aIsTier1 = keyA == tier1Key
+        val bIsTier1 = keyB == tier1Key
+        if (aIsTier1 == bIsTier1) return null
+        val secA = listEntrySectionIndex(a) ?: return null
+        val secB = listEntrySectionIndex(b) ?: return null
+        if (secA != secB) return null
+        return if (aIsTier1) -1 else 1
+    }
+
+    private fun listEntryKey(entry: Any): String? = runCatching {
+        val m = entryKeyMethod?.takeIf { it.declaringClass.isInstance(entry) }
+            ?: entry.javaClass.getMethod("getKey").also { it.isAccessible = true; entryKeyMethod = it }
+        m.invoke(entry) as? String
+    }.getOrNull()
+
+    private fun listEntrySectionIndex(entry: Any): Int? = runCatching {
+        val m = entrySectionIndexMethod?.takeIf { it.declaringClass.isInstance(entry) }
+            ?: entry.javaClass.getMethod("getSectionIndex").also {
+                it.isAccessible = true
+                entrySectionIndexMethod = it
+            }
+        (m.invoke(entry) as? Number)?.toInt()
+    }.getOrNull()
 
     /**
      * The stack island follows the stack: in the row while the stack is folded, out while it is
@@ -562,7 +647,7 @@ internal object LockIslands {
         NumState.setFolding(false)
     }
 
-    /** Re-syncs native keyguard NumState folding after HyperLight exits. */
+    /** Re-syncs native keyguard NumState folding after unlocked LockShade/HyperLight exits. */
     fun onCompatExited() {
         if (NumState.available && nativeStack && active) {
             NumState.setFolding(true)

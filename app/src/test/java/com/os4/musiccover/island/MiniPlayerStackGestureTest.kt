@@ -52,4 +52,18 @@ class MiniPlayerStackGestureTest {
         assertNull(MiniPlayerStackGesture.nextKey(emptyList(), null))
         assertNull(MiniPlayerStackGesture.nextKey(listOf("music"), "music"))
     }
+
+    @Test fun compatScrollTopNeverDropsBuiltInLockShadeToNumberState() {
+        // Built-in LockShade uses ownScrollY=0 for NUMBER (collapsed hidden state): must stay put or clamp to STACK/LIST.
+        assertNull(StackHost.compatScrollTopTarget(curY = 438, builtInActive = true, stackScroll = 438, listScroll = 438))
+        assertEquals(438, StackHost.compatScrollTopTarget(curY = 900, builtInActive = true, stackScroll = 438, listScroll = 438))
+        assertNull(StackHost.compatScrollTopTarget(curY = 0, builtInActive = true, stackScroll = 438, listScroll = 438))
+
+        assertEquals(600, StackHost.compatScrollTopTarget(curY = 800, builtInActive = true, stackScroll = 438, listScroll = 600))
+        assertNull(StackHost.compatScrollTopTarget(curY = 500, builtInActive = true, stackScroll = 438, listScroll = 600))
+
+        // External HyperLight preserves legacy scroll-to-0 behavior.
+        assertEquals(0, StackHost.compatScrollTopTarget(curY = 500, builtInActive = false, stackScroll = 438, listScroll = 438))
+        assertNull(StackHost.compatScrollTopTarget(curY = 0, builtInActive = false, stackScroll = 438, listScroll = 438))
+    }
 }

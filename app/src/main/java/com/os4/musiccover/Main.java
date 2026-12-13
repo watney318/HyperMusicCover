@@ -778,7 +778,8 @@ public class Main extends XposedModule {
         bindSettings();
         // After the effects are bound: a migrated group only sets values here (stage 5.2).
         SettingsPrefs.install();
-        return java.util.Arrays.asList(
+        final boolean lockShadeBoot = Settings.LOCK_SHADE.on();
+        java.util.ArrayList<Feature> features = new java.util.ArrayList<>(java.util.Arrays.asList(
                 Feature.of("feature:tweaks", false, c -> HyperChanger.systemUi(c.host)),
                 // The home screen magnified behind the shade, after the lock screen.
                 Feature.of("feature:pass_blur_scale", false, c -> PassBlurScaleFix.install()),
@@ -844,11 +845,13 @@ public class Main extends XposedModule {
                 Feature.of("feature:lock_taps", false, c -> LockTaps.hookLockScreenTap(c.host)),
                 Feature.of("feature:charge_anim", false,
                         c -> ChargeAnim.hookChargingAnimation(c.host)),
-                // HyperLight unlocked lockscreen notification centre compatibility.
+                // HyperLight unlocked lockscreen notification centre compatibility (also bridges
+                // cover/clock/lyrics/islands for built-in LockShade).
                 Feature.of("feature:hyperlight_compat", false, c -> HyperLightCompat.install(c.host)),
-                // The notification shade's cover background. Its hooks and logic are
-                // ShadeLayer's own.
-                Feature.of("feature:shade_layer", false, c -> ShadeLayer.install(c.host)),
+                lockShadeBoot
+                        ? Feature.of("feature:lock_shade", false,
+                                c -> com.os4.musiccover.shade.LockShadeController.install(c.host))
+                        : Feature.of("feature:shade_layer", false, c -> ShadeLayer.install(c.host)),
 
                 Feature.of("feature:notif_state_change", true, c -> hookNotifStateChange()),
                 // These two install without the container class, but they are the clock squeeze:
@@ -865,7 +868,8 @@ public class Main extends XposedModule {
                 // light on a dark one - and our recolour, which fed getCurrentTextColor() back
                 // in, left it that way after cover mode ended.
 
-                Feature.of("feature:clock_interactor", true, c -> hookClockInteractor(c.host)));
+                Feature.of("feature:clock_interactor", true, c -> hookClockInteractor(c.host))));
+        return features;
     }
 
     /**
@@ -889,6 +893,16 @@ public class Main extends XposedModule {
             PickupCodeIsland.INSTANCE.bindSettings();
         } catch (Throwable t) {
             Xp.w(TAG + "pickup setting not bound: " + t);
+        }
+        try {
+            com.os4.musiccover.shade.LockShadeController.bindSettings();
+        } catch (Throwable t) {
+            Xp.w(TAG + "lock shade settings not bound: " + t);
+        }
+        try {
+            com.os4.musiccover.material.HyperLightSfgBridge.bindSettings();
+        } catch (Throwable t) {
+            Xp.w(TAG + "HyperLight SFG bridge settings not bound: " + t);
         }
     }
 
@@ -1189,6 +1203,9 @@ public class Main extends XposedModule {
             Xp.hookAll("sysui.aod.transition", sContainerCls, "doAnimationToAod", chain -> {
                 Object[] args = chain.getArgs().toArray();
                 boolean toAod = args.length > 0 && Boolean.TRUE.equals(args[0]);
+                if (toAod) {
+                    com.os4.musiccover.shade.LockShadeController.onScreenOff();
+                }
                 if (clockHeld() && toAod) {
                     // Ahead of the broadcast, which is ~110ms behind: the display is no longer
                     // interactive, and any colour set in between must not get the cover's tint.
@@ -1397,7 +1414,10 @@ public class Main extends XposedModule {
                 if (!sSelfDriving && !ClockRoom.sRoomReasserting) sLastSystemY = requested;
                 Float hold = sHoldY;
                 if (hold != null && requested != hold) args[0] = hold;
-                else if (hold == null) args[0] = ClockRoom.roomForRows(requested);
+                else if (hold == null) {
+                    args[0] = com.os4.musiccover.shade.LockShadeLayout.adjustNotifY(
+                            ClockRoom.roomForRows(requested));
+                }
                 ClockMove.noteState(requested, args[1], (Float) args[0]);
                 return chain.proceed(args);
             });
@@ -1524,7 +1544,10 @@ public class Main extends XposedModule {
                 if (!sSelfDriving && !ClockRoom.sRoomReasserting) sLastSystemY = requested;
                 Float hold = sHoldY;
                 if (hold != null && requested != hold) args[0] = hold;
-                else if (hold == null && !sSelfDriving) args[0] = ClockRoom.roomForRows(requested);
+                else if (hold == null && !sSelfDriving) {
+                    args[0] = com.os4.musiccover.shade.LockShadeLayout.adjustNotifY(
+                            ClockRoom.roomForRows(requested));
+                }
                 ClockMove.noteNotifY(requested, (Float) args[0]);
                 // The coerced Y has to reach the original, which is what proceed(args) is for:
                 // this is the one hook whose whole purpose is rewriting an argument.
@@ -1622,6 +1645,11 @@ public class Main extends XposedModule {
         Xp.log(TAG + "receiver registered for " + ACTION);
         // A SystemUI that starts mid-navigation missed 高德's init; there is a receiver now.
         ImmersiveHost.onStart(ctx);
+        try {
+            com.os4.musiccover.material.HyperLightSfgBridge.onBoot(ctx);
+        } catch (Throwable t) {
+            Xp.w(TAG + "HyperLight SFG bridge boot failed: " + t);
+        }
         // (registerSecretCode is defined below; see the comment there for why the dialled code
         // is answered from in here rather than by the app's own manifest receiver.)
         // Asks the wallpaper process what it can take, now that there is a receiver for the
@@ -1711,6 +1739,7 @@ public class Main extends XposedModule {
                     ClockGlass.applyGlassBrightness();
                 } else if (Intent.ACTION_SCREEN_OFF.equals(a)) {
                     sScreenOn = false;
+                    com.os4.musiccover.shade.LockShadeController.onScreenOff();
                     sAodGrey = Float.NaN;
                     // The wallpaper dim belongs to the lit lyric page; the doze has its own
                     // wallpaper dim and stacking the two would darken the AOD. The wake

@@ -79,8 +79,10 @@ internal class NoteMorphMotion(
             return
         }
         if (busyForExpandNote()) return
-        // Every layout shares one expanded card: the previous island returns as this one opens.
-        if (rowState.expandedKey()?.let { it != key } == true) {
+        // Tier 1 islands (music, countdown, nav, transit) mutually replace each other; Tier 2
+        // focus islands coexist below Tier 1 and with each other without displacing anything.
+        val tier1Out = rowState.expandedTier1Key()
+        if (IslandTierPolicy.shouldExchangeOnExpand(key, LockIslands.isTier1(key), tier1Out)) {
             cardExchange.startExchange(key)
             return
         }
@@ -107,6 +109,9 @@ internal class NoteMorphMotion(
         flightState.flightFromSmall = fromSmall
         flightState.flightHome = if (fromSmall) HOME_SMALL else HOME_PILL
         flightState.flightOut = false
+        // Hold existing expanded cards (Tier 1 & any open Tier 2) at their current drawn Y so
+        // they glide upward 1:1 with this Tier-2 morph instead of jumping during rowWait.
+        if (!LockIslands.isTier1(key)) stackHost.beginPushUpHold(key)
         stackHost.letOut(key)
         // The list asked for now, while the rows are still being laid out: the card flies
         // straight to its place in the list. Asked once the morph had begun, it landed in the
@@ -248,6 +253,63 @@ internal class NoteMorphMotion(
         return true
     } finally { android.os.Trace.endSection() } }
 
+    /**
+     * Programmatic tap-to-collapse for an expanded Tier-1 focus card (e.g. countdown, nav, transit)
+     * when the user taps blank page space: animates the card straight back into the bottom super
+     * island without requiring a downward drag, leaving any expanded Tier-2 cards untouched.
+     */
+    fun collapseRowByTap(key: String): Boolean { android.os.Trace.beginSection("MC collapseRowByTap"); try {
+        if (spreadMotion.spread != null) return false
+        if (busyForCollapseRow()) return false
+        val row = rowState.nativeFor(key) ?: run {
+            stackHost.takeIn(key)
+            rowHost.refresh()
+            return true
+        }
+        val rowEmpty = views.player?.visibility != View.VISIBLE
+        val flight = prepareFlight(key) ?: run {
+            stackHost.takeIn(key)
+            rowHost.refresh()
+            return true
+        }
+        swapMotion.endSwap()
+        flightState.noteMorphKey = key
+        flightState.flightFromSmall = false
+        flightState.flightOut = false
+        flightState.flightHome = if (rowEmpty || key in flightState.releasedFromPill) HOME_PILL else HOME_SMALL
+        if (rowEmpty) {
+            edits.selectedIsland = key
+            rowHost.refresh()
+            rowHost.position()
+            if (views.player?.visibility != View.VISIBLE || views.player?.restBoxOnScreen() == null) {
+                flightState.noteMorphKey = null
+                dropFlight()
+                stackHost.takeIn(key)
+                rowHost.refresh()
+                return true
+            }
+        } else if (flightState.flightHome == HOME_PILL) {
+            val oldBig = rowState.selectedIsland
+            val oldSmall = rowState.smallKey
+            edits.selectedIsland = key
+            rowHost.refresh()
+            swapMotion.startSwap(oldBig, oldSmall, intoSmall = true)
+        }
+        noteDragMotion.noteDrag = null
+        rowHost.refresh()
+        rowHost.position()
+        fun launch(): Boolean {
+            if (!startNoteMorph(key, row, toRow = false)) return false
+            // Recapture immediately so ImmersiveHost fades out the full-screen page in sync with
+            // the card shrinking into the bottom island while holdKept keeps the row steady.
+            stackHost.takeInEarly(key)
+            return true
+        }
+        if (flight.isLaidOut && flight.width > 1) return launch()
+        flight.post { if (flightState.noteMorphKey == key && rowState.morph == null) launch() }
+        return true
+    } finally { android.os.Trace.endSection() } }
+
     /** The pill's place is a flight's - out of it and not let go, or coming home to it. */
     internal fun pillHeld(): Boolean = flightState.flight != null && flightState.flightHome == HOME_PILL &&
         rowState.selectedIsland == flightState.noteMorphKey && flightState.pillLandingBox == null &&
@@ -380,8 +442,11 @@ internal class NoteMorphMotion(
         stackHost.showRow(row)
         // Opening, it goes to where the stack is settling its card, rows on their way out gone.
         if (toRow) {
-            stackHost.unpinCard()
+            val pinnedView = stackHost.pinned?.get()
+            if (pinnedView != null && !stackHost.isPushHeld(pinnedView)) {
+                stackHost.unpinCard()
             }
+        }
         val next = MiniCardMorph(view, row, toRow, noteMorphListener(key), landing, restBox,
             circle = useFlight && home == HOME_SMALL && !views.stackedStyle(),
             nativeDy = if (toRow) { { stackHost.settleDy(row, emptyList()) } } else null)
@@ -401,15 +466,16 @@ internal class NoteMorphMotion(
         }
         val started = if (drag != null) next.startDragging() else next.start()
         if (started && toRow && key == STACK_ISLAND) stackHost.showStackAsList("open")
-        if (!started) {
-            edits.morph = null
-            flightState.noteMorphKey = null
-            noteDragMotion.noteDrag = null
-            dropFlight()
-            if (!toRow) stackHost.takeIn(key)
-            rowHost.refresh()
-            return false
-        }
+            if (!started) {
+                edits.morph = null
+                flightState.noteMorphKey = null
+                noteDragMotion.noteDrag = null
+                dropFlight()
+                stackHost.endPushUpHold()
+                if (!toRow) stackHost.takeIn(key)
+                rowHost.refresh()
+                return false
+            }
         if (drag != null) {
             if (drag.ended) {
                 // The finger already let go, committed: it opens from where the pull left it.
@@ -441,6 +507,9 @@ internal class NoteMorphMotion(
         override fun artBridged() = key == MUSIC_ISLAND && rowState.artBridged
 
         override fun onFrame(morph: MiniCardMorph, progress: Float) {
+            if (!LockIslands.isTier1(key) && rowState.morph === morph) {
+                stackHost.updatePushUpProgress(progress)
+            }
             if ((key == STACK_ISLAND || LockIslands.isAppGroup(key)) &&
                 rowState.morph === morph) groupMotion.pileGroup(key, progress, morph.miniEndBox())
             val f = flightState.flight ?: return
@@ -493,6 +562,7 @@ internal class NoteMorphMotion(
             flightState.flightOut = false
             dropFlight()
             if (toNative) {
+                stackHost.settlePushUpHold(toNative = true)
                 // Out in the stack. From the small island the next one has already come up in
                 // its place (updateSmallIsland); from the pill, the pill takes the next island,
                 // growing back out of its end, and the small island stays as it is unless the
@@ -505,6 +575,7 @@ internal class NoteMorphMotion(
                 // Held where it landed until the stack has it there too.
                 rowState.nativeFor(key)?.let { stackHost.pinCard(it, emptyList()) }
             } else {
+                stackHost.settlePushUpHold(toNative = false)
                 // Back in the row as the small island it landed as: the stack lets go of its row.
                 // The morph has just put the row's alpha back, and the stack takes most of a
                 // second to animate a removed row away: it stood there again, whole, after the
@@ -588,6 +659,7 @@ internal class NoteMorphMotion(
         flightState.rowWaitKey = null
         flightState.noteMorphKey = null
         dropFlight()
+        stackHost.endPushUpHold()
         stackHost.takeIn(key)
         stackHost.letGo(key)
         rowHost.refresh()

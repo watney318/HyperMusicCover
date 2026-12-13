@@ -950,6 +950,8 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
             Xp.log(Main.TAG + "verbose=" + Main.sVerbose);
         } else if ("hlcompat".equals(op)) {
             setResultData(HyperLightCompat.describe());
+        } else if ("lockshade_diag".equals(op)) {
+            setResultData(com.os4.musiccover.shade.LockShadeController.describe());
         } else {
             return false;
         }

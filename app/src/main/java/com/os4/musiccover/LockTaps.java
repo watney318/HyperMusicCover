@@ -337,7 +337,9 @@ public final class LockTaps {
         if (!doubleTapToSleepOn()) return;
         // bouncerShown(), not bouncerUp(): the pad's view is kept rather than looked up through
         // the whole tree on every tap.
-        if (!Main.screenOn() || !Main.keyguardShowing() || Main.bouncerShown()) return;
+        // Only on the real lock screen: while unlocked LockShade / HyperLightCompat is open,
+        // keyguardShowing() is true, and double-tapping a card or island must not sleep the screen.
+        if (!Main.screenOn() || !Main.realKeyguardLocked() || Main.bouncerShown()) return;
         Object inj = sInjector == null ? null : sInjector.get();
         if (inj == null) return;
         try {
@@ -489,14 +491,25 @@ public final class LockTaps {
         // the second half of the pair - a tap that began before the animation was up is caught
         // here, one that began under it was caught at the DOWN.
         if (ChargeAnim.chargeAnimUp()) return;
+        float top = Main.sScreenH * 0.08f;
+        // Tier-1 immersive page (countdown, nav, transit): a blank-page single tap above the card
+        // collapses it back into the bottom super island, matching the music cover's tap-to-collapse
+        // experience on both lock screen and LockShade. Interactive targets on the page (such as
+        // the countdown keep-screen-on pill) are already intercepted by ImmersiveHost.routeTouch.
+        if (ImmersiveHost.holdsClock()) {
+            float sceneBottom = MiniPlayerRuntime.openTier1SceneRowTop();
+            if (Float.isNaN(sceneBottom)) {
+                float drawnTop = MiniPlayerRuntime.stackDrawnTop();
+                sceneBottom = (!Float.isNaN(drawnTop) && drawnTop > top)
+                        ? drawnTop : Main.sScreenH * 0.62f;
+            }
+            if (y < top || y > sceneBottom) return;
+            MiniPlayerRuntime.collapseTier1SceneByTap();
+            return;
+        }
         // Nothing to toggle without music: the card is the switch, and this only chooses
         // whether the cover follows it.
         if (!MediaCard.sCardKnown || !MediaCard.sCardShowing) return;
-        // An immersive page is the picture here, not the cover: a tap on it is a tap on the
-        // page, and it put the cover and its card up over the map (user, 2026-09-29). The page
-        // is left by its island, as it was opened.
-        if (ImmersiveHost.holdsClock()) return;
-        float top = Main.sScreenH * 0.08f;
         // Measured live where possible. The sampled rectangle is a settled reading taken for
         // the app's preview and it lags: seen at 1360 while the card was actually at 1700,
         // which as a boundary would be 340px of cover that answers no tap at all.
@@ -528,7 +541,8 @@ public final class LockTaps {
         try {
             Class<?> shade = Xp.findClass(
                     "com.android.systemui.shade.NotificationShadeWindowView", cl);
-            Xp.hookAll("sysui.taps.shade_dispatch", shade, "dispatchTouchEvent", chain -> {
+            Xp.hookAll("sysui.taps.shade_dispatch", shade, "dispatchTouchEvent",
+                    io.github.libxposed.api.XposedInterface.PRIORITY_HIGHEST, chain -> {
                 MotionEvent ev = null;
                 try {
                     java.util.List<Object> a = chain.getArgs();
@@ -542,7 +556,20 @@ public final class LockTaps {
                     // the answer belongs to one gesture, so it is asked again at every DOWN.
                     int action = ev.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) sOemOwnsGesture = false;
-                    if (HyperLightCompat.active()) {
+                    if (HyperLightCompat.isBuiltInActive()
+                            || com.os4.musiccover.shade.LockShadeController.isPullOrArmed()
+                            || com.os4.musiccover.shade.LockShadeController.isNativeSwitchDragging()) {
+                        if (com.os4.musiccover.shade.LockShadeTouch.shouldInterceptActiveMotion(ev)) {
+                            cancelPendingTap("built-in lockshade active motion");
+                            MiniPlayerRuntime.cancelPressed();
+                            if (com.os4.musiccover.shade.LockShadeTouch.onActiveDispatchTouch(ev)) {
+                                return Boolean.TRUE;
+                            }
+                        }
+                    }
+                    // Only external HyperLight needs passthrough during its own pull/settle;
+                    // built-in LockShade owns the window stream and must never leak into OEM.
+                    if (HyperLightCompat.active() && !HyperLightCompat.isBuiltInActive()) {
                         if (action == MotionEvent.ACTION_DOWN) {
                             sCompatTouchPassthrough = !HyperLightCompat.isSettledOpen();
                         }
@@ -611,7 +638,11 @@ public final class LockTaps {
                     try {
                         int swipe = CardTouch.cardSwipe(ev);
                         if (swipe == CardTouch.SWIPE_FIRED) {
-                            MotionEvent cancel = MotionEvent.obtain(ev);
+                            com.os4.musiccover.shade.LockShadeTouch.cancelActiveChildForCardSwipe(ev);
+                            if (HyperLightCompat.isBuiltInActive()) {
+                com.os4.musiccover.shade.LockShadeTouch.cancelActiveChildForCardSwipe(ev);
+            }
+            MotionEvent cancel = MotionEvent.obtain(ev);
                             cancel.setAction(MotionEvent.ACTION_CANCEL);
                             try {
                                 feedTap(cancel);
@@ -633,6 +664,13 @@ public final class LockTaps {
                     } catch (Throwable ignored) {
                     }
                     feedTap(ev);
+                    if (HyperLightCompat.isBuiltInActive()
+                            && com.os4.musiccover.shade.LockShadeTouch.onSettledFallbackTouch(ev, chain)) {
+                        if (com.os4.musiccover.shade.LockShadeTouch.shouldCancelLockTap()) {
+                            cancelPendingTap("built-in lockshade gesture");
+                        }
+                        return Boolean.TRUE;
+                    }
                 }
                 // A gesture a view under this window took never reached the window's own
                 // onTouchEvent, where the OEM decides double-tap-to-sleep: handed to it here.
@@ -702,6 +740,9 @@ public final class LockTaps {
                     x, y, slop, inside, android.os.SystemClock.uptimeMillis(), Main.ART_TAP_MS);
             if (res.outcome == com.os4.musiccover.card.CardTapDisambiguator.Outcome.PASS) {
                 return false;
+            }
+            if (HyperLightCompat.isBuiltInActive()) {
+                com.os4.musiccover.shade.LockShadeTouch.cancelActiveChildForCardSwipe(ev);
             }
             MotionEvent cancel = MotionEvent.obtain(ev);
             cancel.setAction(MotionEvent.ACTION_CANCEL);

@@ -7,7 +7,7 @@
 ### 基于官方 HyperMusicCover 维护的 HyperOS 4 定制分支
 
 [![Android](https://img.shields.io/badge/Android-17%20%7C%20HyperOS%204-3DDC84?logo=android&logoColor=white)](https://www.android.com/)
-[![Version](https://img.shields.io/badge/Version-v0.9.62--watney-blue)](https://github.com/watney318/HyperMusicCover/tree/my-custom)
+[![Version](https://img.shields.io/badge/Version-v0.9.62--watney102-blue)](https://github.com/watney318/HyperMusicCover/tree/my-custom)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-orange)](./LICENSE)
 
 </div>
@@ -16,7 +16,7 @@
 
 ## 说明
 
-本分支为基于官方原版项目 **[zyl6932/HyperMusicCover](https://github.com/zyl6932/HyperMusicCover)** 维护的个人定制分支（当前同步官方上游基准版本 **`v0.9.62`** / `7086a6e`），版本号为 `0.9.62-watney`（`versionCode = 962001`）。
+本分支为基于官方原版项目 **[zyl6932/HyperMusicCover](https://github.com/zyl6932/HyperMusicCover)** 维护的个人定制分支（当前同步官方上游基准版本 **`v0.9.62`** / `7086a6e`），版本号为 `0.9.62-watney102`（`versionCode = 962102`）。
 
 - 仅支持 **HyperOS 4**（HyperOS 3 及其他 ROM 未适配）。
 - 模块核心功能说明、效果预览与第三方致谢请查阅[官方原版仓库](https://github.com/zyl6932/HyperMusicCover)。
@@ -24,6 +24,26 @@
 ## 定制改动与修复
 
 相比官方原版，本分支主要新增与修复以下内容：
+
+### `v0.9.62-watney102` 新增与优化
+
+1. **新增内置锁屏通知中心（LockShade，锁屏通知一体化）**
+   - 解锁状态下下拉状态栏（控制中心区域除外）进入锁屏风格通知中心，与外部「兼容 HyperLight 锁屏通知中心」开关互斥，无缝复用锁屏音乐封面、时钟、媒体卡、歌词、沉浸场景（如倒计时等全屏帧同步跟随）与锁屏超级岛状态。
+   - 新增独立「锁屏通知中心」设置页，提供两套可选样式：
+     - **柔光玻璃样式**：支持圆角液态/柔光玻璃帘幕、背景模糊缩放与倍率、底层/帘幕模糊半径及柔光玻璃折射强度调节。
+     - **高斯模糊样式**：无屏幕 R 角高斯模糊遮罩，壁纸固定位置随遮罩展开且遮罩外桌面不淡出，支持遮罩内桌面模糊半径、壁纸过渡模糊半径与桌面完全隐去进度调节。
+   - 支持自定义背景图片来源（跟随系统锁屏壁纸 / 自定义图片，支持区分横竖屏壁纸）、竖屏「通知不沉底」、底部「显示全部清除按钮」及一键恢复默认设置。
+2. **新增「材质」设置页并接入 HyperLight SFG API**
+   - 提供「原有兼容方案」与「接入 HyperLight SFG API」二选一模式，切换实时生效。
+   - 接入 HyperLight 1.2.5+ 官方只读 SFG API，实时同步 42 槽柔光玻璃参数、模糊半径与混色，并启用 `0x484C5347` 防冲突隔离；当 API 不可用或柔光玻璃未开启时自动回退系统原生材质。
+   - 设置页实时检测并展示 HyperLight SFG API 连接状态、版本号与修订号，支持点击手动刷新。
+3. **锁屏超级岛分层策略（Tier 1 / Tier 2）与交互优化**
+   - 引入 `IslandTierPolicy` 分层展开规则：Tier 1（音乐及带沉浸页面的焦点通知，如倒计时、高德导航/公交）同时仅展开一张并互相替换；Tier 2（普通焦点通知，如验证码、日程等）支持多卡共存、不顶替 Tier 1 且始终位于 Tier 1 下方。
+   - 优化锁屏超级岛点击收起（`collapseRowByTap`）、通知栈测量与避让布局、锁屏点击放行与解锁滑动区域（`UnlockSwipeRegion` / `LockTaps`）以及热重载策略。
+4. **单元测试与 Hook 校验完善**
+   - 新增 LockShade 核心/布局/触摸/UI Provider、`IslandTierPolicy` 与 `material` 模块单元测试，并补充 `hook-ids.txt` 校验项。
+
+### 既有定制改动（自 `v0.9.62-watney` 起）
 
 1. **兼容 HyperLight 一体化控制中心（通知锁屏一体）**
    - 解锁下拉通知中心时同步音乐封面、时钟、媒体卡、歌词与锁屏超级岛状态。

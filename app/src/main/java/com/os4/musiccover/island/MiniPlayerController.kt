@@ -122,17 +122,26 @@ internal class MiniPlayerController(
 
     private val preDraw = ViewTreeObserver.OnPreDrawListener { android.os.Trace.beginSection("MC islandsPreDraw"); try {
         if (destroyed) return@OnPreDrawListener true
+        if (!Main.keyguardShowing()) {
+            if (player?.visibility == View.VISIBLE) {
+                updateVisibility()
+            }
+            return@OnPreDrawListener true
+        }
         if (!inHost(left) || !inHost(right)) {
             MiniPlayerRuntime.onShortcutsDetached(host)
         }
         stackHost.holdKept()
         groupMotion.holdRows()
-        // The rows can settle after the stack last told the clock where they are - a row let out
-        // is laid out a frame or more after the list changed. The clock is asked again then.
-        val top = stackHost.stackContentTop()
-        if (top.isNaN() != clockTopAsked.isNaN() || kotlin.math.abs(top - clockTopAsked) > 2f) {
-            clockTopAsked = top
-            ClockRoom.reassertClockRoom()
+        val transitionMoving = HyperLightCompat.isBuiltInActive() && !HyperLightCompat.isSettledOpen()
+        if (!transitionMoving) {
+            // The rows can settle after the stack last told the clock where they are - a row let out
+            // is laid out a frame or more after the list changed. The clock is asked again then.
+            val top = stackHost.stackContentTop()
+            if (top.isNaN() != clockTopAsked.isNaN() || kotlin.math.abs(top - clockTopAsked) > 2f) {
+                clockTopAsked = top
+                ClockRoom.reassertClockRoom()
+            }
         }
         updateVisibility()
         if (player?.visibility == View.VISIBLE) {
@@ -576,8 +585,8 @@ internal class MiniPlayerController(
             cardExchange.tapIsland(key)
             return
         }
-        // With one island out as its card, a tap on another opens it in that one's stead.
-        if (key != MUSIC_ISLAND || expandedKey() != null) {
+        // With one Tier-1 island out as its card, a tap on another Tier-1 opens it in its stead.
+        if (key != MUSIC_ISLAND || expandedTier1Key() != null) {
             noteMorphMotion.expandNote(key)
             return
         }
@@ -597,7 +606,9 @@ internal class MiniPlayerController(
         // is still the small island's to tap.
         if ((v.visibility != View.VISIBLE || smallKey == null) &&
             cardExchange.exchange?.seats?.small == null) return false
-        if (HyperLightCompat.active() && y >= compatDismissTopOnScreen()) return false
+        if (HyperLightCompat.active() && !HyperLightCompat.isBuiltInActive()
+            && y >= compatDismissTopOnScreen()) return false
+        if (isInBottomEdgeStrip(x, y)) return false
         val xy = IntArray(2).also(host::getLocationOnScreen)
         if (stackedStyle()) {
             // Only the exposed lower rim selects the rear card; the face belongs to the front.
@@ -1542,6 +1553,11 @@ internal class MiniPlayerController(
         morphScene = true
         // The card is the flight's other end: out from under the pill's suppression.
         updateNativeSuppression(false)
+        if (toNative && (!native.isLaidOut || native.width <= 0 || native.height <= 0)) {
+            morphScene = false
+            noteMorphMotion.abandonNoteMorph(MUSIC_ISLAND)
+            return false
+        }
         trace("scene flight ${if (toNative) "in" else "out"} home=${if (flightState.flightHome == HOME_PILL) "pill" else "small"} " +
             smallState())
         if (!noteMorphMotion.startNoteMorph(MUSIC_ISLAND, native, toRow = toNative)) {
@@ -1608,6 +1624,17 @@ internal class MiniPlayerController(
         // cover goes (2026-09-25) - not a row of its own in the cover's stack beside the card.
         if (musicExpanded(includeCover = true)) return MUSIC_ISLAND
         return LockIslands.releasedKeys().firstOrNull { it != flightState.noteMorphKey && stackHost.rowFor(it) != null }
+    }
+
+    override fun expandedTier1Key(): String? {
+        if (musicExpanded(includeCover = true)) return MUSIC_ISLAND
+        val sceneKey = LockIslands.openSceneKey()
+        if (sceneKey != null && sceneKey != flightState.noteMorphKey && stackHost.rowFor(sceneKey) != null) {
+            return sceneKey
+        }
+        return LockIslands.releasedKeys().firstOrNull {
+            it != flightState.noteMorphKey && LockIslands.hasImmersiveScene(it) && stackHost.rowFor(it) != null
+        }
     }
 
     /**
@@ -1705,6 +1732,8 @@ internal class MiniPlayerController(
     internal val noteMorphMotion: NoteMorphMotion = NoteMorphMotion(this, this, this, this, flightState, this, sessionSource,
         swapMotion, groupMotion, cardExchange, stackHost, spreadMotion, { noteDragMotion }, { shortcutDiscs }, { binding })
     fun collapseRow(key: String, startY: Float): Boolean = noteMorphMotion.collapseRow(key, startY)
+
+    fun collapseRowByTap(key: String): Boolean = noteMorphMotion.collapseRowByTap(key)
     internal val noteDragMotion: NoteDragMotion = NoteDragMotion(this, this, this, flightState, this, noteMorphMotion,
         spreadMotion, cardExchange, stackHost, swapMotion)
     fun beginNoteDrag(key: String, fromSmall: Boolean, startY: Float): Boolean =
@@ -1715,7 +1744,25 @@ internal class MiniPlayerController(
     /** A released notification's row under a point on screen, by key. */
     internal val shortcutDiscs: ShortcutDiscs = ShortcutDiscs(this, this, this, this, flightState, this, groupMotion, cardExchange) { binding }
     fun press(side: Int, down: Boolean) = shortcutDiscs.press(side, down)
-    fun discAt(x: Float, y: Float): Int? = shortcutDiscs.discAt(x, y)
+    fun discAt(x: Float, y: Float): Int? {
+        if (isInBottomEdgeStrip(x, y)) return null
+        return shortcutDiscs.discAt(x, y)
+    }
+
+    /** True if [v] is one of this controller's shortcut buttons or its `_layout` wrapper. */
+    fun ownsShortcutView(v: View): Boolean {
+        for (side in 0..1) {
+            val icon = shortcutDiscs.button(side)
+            if (v === icon) return true
+            val parent = icon.parent as? View
+            if (v === parent &&
+                runCatching { parent.resources.getResourceEntryName(parent.id) }
+                    .getOrNull()?.endsWith("_layout") == true) {
+                return true
+            }
+        }
+        return false
+    }
     fun letGoOnDrag(dx: Float, dy: Float): Boolean = shortcutDiscs.letGoOnDrag(dx, dy)
     fun shortcutGeometry(): FloatArray? = shortcutDiscs.shortcutGeometry()
 
@@ -1735,6 +1782,8 @@ internal class MiniPlayerController(
     init {
         host.clipChildren = false
         host.clipToPadding = false
+        MiniPlayerRuntime.hookShortcutTouchIfNeeded(left)
+        MiniPlayerRuntime.hookShortcutTouchIfNeeded(right)
         Gen.prefListener(prefs, prefListener)
         Gen.preDraw(host, preDraw)
         Gen.layoutChange(left, leftLayoutListener)
@@ -1766,6 +1815,7 @@ internal class MiniPlayerController(
         // and a card still pinned is the stack's again, drawn where the stack has it.
         flightState.rowWaitKey = null
         stackHost.unpinCard()
+        stackHost.endPushUpHold()
         if (spreadMotion.spread != null) {
             spreadMotion.spread?.items?.forEach { it.morph?.cancel() }
             spreadMotion.spread = null
@@ -1897,11 +1947,16 @@ internal class MiniPlayerController(
             if (musicOut) return false
         }
         morph?.let { running ->
-            running.aim(toNative)
-            morphScene = scene
-            // A flight turned round holds its home again, or frees it.
-            if (flightState.noteMorphKey == MUSIC_ISLAND) noteMorphMotion.setFlightOut(toNative)
-            return true
+            // Do not hijack an unrelated Tier 2 notification morph when opening/closing the music scene.
+            val movingKey = flightState.noteMorphKey
+            if (movingKey == null || movingKey == MUSIC_ISLAND) {
+                running.aim(toNative)
+                morphScene = scene
+                // A flight turned round holds its home again, or frees it.
+                if (movingKey == MUSIC_ISLAND) noteMorphMotion.setFlightOut(toNative)
+                return true
+            }
+            return false
         }
         // The music exchanged into the cover with the island out, or out of it for an island
         // opened there: the exchange is the scene's morph - when it is going the scene's way.
@@ -1951,6 +2006,28 @@ internal class MiniPlayerController(
     }
 
     fun pill(): MiniPlayerView? = player
+
+    /**
+     * Screen-space union bounds of currently visible super-island views (pill and small island);
+     * returns false when no island is actively visible.
+     */
+    internal fun visibleIslandRectOnScreen(out: android.graphics.Rect): Boolean {
+        out.setEmpty()
+        val loc = IntArray(2)
+        val p = player
+        if (p != null && p.isAttachedToWindow && p.isShown && p.visibility == View.VISIBLE
+            && p.alpha > 0.05f && p.width > 0 && p.height > 0) {
+            p.getLocationOnScreen(loc)
+            out.set(loc[0], loc[1], loc[0] + p.width, loc[1] + p.height)
+        }
+        val s = smallIsland
+        if (s != null && s.isAttachedToWindow && s.isShown && s.visibility == View.VISIBLE
+            && s.alpha > 0.05f && s.width > 0 && s.height > 0) {
+            s.getLocationOnScreen(loc)
+            out.union(loc[0], loc[1], loc[0] + s.width, loc[1] + s.height)
+        }
+        return !out.isEmpty
+    }
 
     /** The music's island - the pill or the small island, whichever holds it - drawn centre. */
     fun musicIslandCentreOnScreen(): FloatArray? {
@@ -2089,6 +2166,9 @@ internal class MiniPlayerController(
         if (!config.getBoolean(MiniPlayerConfig.ENABLED) || busyForDrag()) return false
         // With other islands in the row the music goes out and back as a flight, as they do.
         if (musicFlies() || cardExchange.exchange != null) return false
+        // If another Tier-1 island (e.g. countdown) is expanded, let beginNoteDrag handle the
+        // Tier-1 mutual replacement exchange rather than dragging music without collapsing it.
+        if (!fromNative && expandedTier1Key()?.let { it != MUSIC_ISLAND } == true) return false
         // Only the music island has a card to open into - in the pill, or as the small island.
         if (!fromNative && (if (small) smallKey != MUSIC_ISLAND else !selectedIsMusic())) return false
         val token = controller?.sessionToken ?: return false
@@ -2148,18 +2228,16 @@ internal class MiniPlayerController(
             return
         }
         val token = controller?.sessionToken
-        val backIntoScene = toNative && MiniPlayerRuntime.takeRestoreScene()
-        if (!backIntoScene && token != null) {
+        // Swiping up on the music island always pulls out the plain media card only, never
+        // entering full-screen cover mode regardless of prior cover state or AUTO cover setting.
+        if (toNative) {
+            MiniPlayerRuntime.forgetRestoreScene()
+            Main.sTapSuppressed = true
+        }
+        if (token != null) {
             if (toNative) MiniPlayerRuntime.chooseNative(token) else MiniPlayerRuntime.chooseMini(token)
         }
         morph?.release(toNative, velocity)
-        if (backIntoScene) {
-            // Back into the cover or the lyrics the moment the lift says it is going up - not
-            // once the card has landed: the clock, the wallpaper and the artwork start with the
-            // card's last stretch. The scene's own entry finds this morph running and takes it
-            // over (beginTransition), and its artwork leaves from where the pill's is drawn.
-            Main.miniPlayerEnterCover()
-        }
     }
 
     fun takesRows(): Boolean = config.getBoolean(MiniPlayerConfig.ENABLED) && LockIslands.notes.isNotEmpty()
@@ -2195,6 +2273,45 @@ internal class MiniPlayerController(
     }
 
     /**
+     * Top Y (screen px) of the bottom-edge swipe strip below the visible super island, or null
+     * when no super island is showing or no blank space exists beneath its visual bottom edge.
+     */
+    fun bottomEdgeStripTopOnScreen(): Float? {
+        val view = player ?: return null
+        if (editButtonUp() || host.height <= 0) return null
+        if (!view.isAttachedToWindow || !view.isShown || view.visibility != View.VISIBLE
+            || view.alpha <= 0.05f || view.width <= 0 || view.height <= 0) return null
+        val xy = IntArray(2).also(view::getLocationOnScreen)
+        var visualBottom = (xy[1] + view.height).toFloat()
+        val s = smallIsland
+        if (s != null && s.isAttachedToWindow && s.isShown && s.visibility == View.VISIBLE
+            && s.alpha > 0.05f && s.width > 0 && s.height > 0) {
+            val sXy = IntArray(2).also(s::getLocationOnScreen)
+            visualBottom = maxOf(visualBottom, (sXy[1] + s.height).toFloat())
+            if (stackedStyle()) {
+                val rear = smallBoxOnScreen()
+                if (rear.h > 0f) visualBottom = maxOf(visualBottom, rear.y + rear.h)
+            }
+        }
+        shortcutDiscs.visualBottomOnScreen()?.let { visualBottom = maxOf(visualBottom, it) }
+        val hostXy = IntArray(2).also(host::getLocationOnScreen)
+        val top = MiniPlayerGeometry.bottomEdgeStripTopOnScreen(
+            visualBottom, (hostXy[1] + host.height).toFloat(), compatNavBottomInsetPx(), density())
+        return top.takeIf { it.isFinite() }
+    }
+
+    /**
+     * Whether a screen point lies in the full-width bottom-edge swipe strip below a visible super
+     * island (swipe-up-to-unlock on lockscreen, swipe-up-to-dismiss on LockShade).
+     */
+    fun isInBottomEdgeStrip(x: Float, y: Float): Boolean {
+        val top = bottomEdgeStripTopOnScreen() ?: return false
+        val hostXy = IntArray(2).also(host::getLocationOnScreen)
+        return x >= hostXy[0] && x < hostXy[0] + host.width &&
+            y >= top && y < hostXy[1] + host.height
+    }
+
+    /**
      * The pill, when it is showing, takes touches and the point is on it - or near it: the
      * pill is a small target, and a swipe up that began just off it went to swipe-to-unlock.
      * The margin stops short of the torch and camera buttons, which keep their own touches.
@@ -2204,15 +2321,17 @@ internal class MiniPlayerController(
         if (editButtonUp()) return null
         val d = density()
         val xy = IntArray(2).also(view::getLocationOnScreen)
-        val inside = if (HyperLightCompat.active()) {
+        val externalCompat = HyperLightCompat.active() && !HyperLightCompat.isBuiltInActive()
+        val skipFingerprint = HyperLightCompat.isBuiltInActive() && !Main.realKeyguardLocked()
+        val inside = if (externalCompat) {
             // Option B: leave the pill's visual position untouched, tighten its hit slop, and
-            // yield the bottom screen strip so upward dismissal gestures reach HyperLight NC.
+            // yield the bottom screen strip so upward dismissal gestures reach external HyperLight NC.
             val hostXy = IntArray(2).also(host::getLocationOnScreen)
             val rect = MiniPlayerGeometry.compatPillTouchRect(
                 xy[0].toFloat(), xy[1].toFloat(), view.width.toFloat(), view.height.toFloat(),
                 (hostXy[1] + host.height).toFloat(), compatNavBottomInsetPx(), d)
             x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3] &&
-                fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true
+                (skipFingerprint || fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true)
         } else {
             // Across to the torch and camera, which keep their own touches.
             val lx = buttonEdge(left, inner = true) ?: (xy[0] - 8f * d)
@@ -2224,11 +2343,14 @@ internal class MiniPlayerController(
             // in the air (#81). Lifted, it ends 12dp under the pill's own bottom instead - the same
             // margin the lift keeps from the sensor, so the sensor's own rect begins about where the
             // region does and a finger put there is unlocking either way (#66).
-            val foot = if (fodLiftPx > 0.5f) (xy[1] + view.height + dp(FOD_MARGIN_DP)).toFloat()
-                else host.height.toFloat()
+            val hostXy = IntArray(2).also(host::getLocationOnScreen)
+            val baseFoot = if (fodLiftPx > 0.5f) (xy[1] + view.height + dp(FOD_MARGIN_DP)).toFloat()
+                else (hostXy[1] + host.height).toFloat()
+            val stripTop = bottomEdgeStripTopOnScreen() ?: Float.POSITIVE_INFINITY
+            val foot = minOf(baseFoot, stripTop)
             x >= minOf(lx, xy[0].toFloat()) && x < maxOf(rx, xy[0] + view.width.toFloat()) &&
                 y >= xy[1] - 36f * d && y < foot &&
-                fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true
+                (skipFingerprint || fingerprintInHost()?.contains(x.toInt(), y.toInt()) != true)
         }
         // The small island first: the camera's button (its shortcut_view_right_layout above
         // all) reaches well past its disc, over the small island's right half. Asked second, a

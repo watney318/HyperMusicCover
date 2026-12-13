@@ -46,6 +46,7 @@ object SettingsBackup {
     private const val KEY_FP_AVOID = "fingerprintAvoid"
     private const val KEY_TRANSIT = "amapTransit"
     private const val KEY_HYPERLIGHT_COMPAT = "hyperLightCompat"
+    private const val KEY_HYPERLIGHT_SFG_API = "hyperLightSfgApi"
     private const val KEY_WALLPAPER_TRANSITION_BLUR = "wallpaperTransitionBlur"
     /** The whole notification-shade page, as one object keyed the way the module names them. */
     private const val KEY_SHADE = "shade"
@@ -98,6 +99,7 @@ object SettingsBackup {
             json.put(KEY_FP_AVOID, module.fpAvoid)
             json.put(KEY_TRANSIT, module.transit)
             json.put(KEY_HYPERLIGHT_COMPAT, module.hyperLightCompat)
+            json.put(KEY_HYPERLIGHT_SFG_API, module.hyperLightSfgApi)
             json.put(KEY_WALLPAPER_TRANSITION_BLUR, module.wallpaperTransitionBlur)
             if (alive) {
                 // Written whole rather than key by key, because the map is built from the module's
@@ -210,6 +212,9 @@ object SettingsBackup {
             }
             if (obj.has(KEY_HYPERLIGHT_COMPAT)) {
                 ModuleBridge.setHyperLightCompat(context, obj.getBoolean(KEY_HYPERLIGHT_COMPAT))
+            }
+            if (obj.has(KEY_HYPERLIGHT_SFG_API)) {
+                ModuleBridge.setHyperLightSfgApi(context, obj.getBoolean(KEY_HYPERLIGHT_SFG_API))
             }
             if (obj.has(KEY_WALLPAPER_TRANSITION_BLUR)) {
                 ModuleBridge.setWallpaperTransitionBlur(

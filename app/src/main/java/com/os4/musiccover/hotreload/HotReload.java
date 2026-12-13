@@ -271,6 +271,8 @@ public final class HotReload {
         if (CoverMorphLayer.active()) return "a cover morph is running";
         if (CoverCardLayer.animating()) return "the cover card is animating";
         if (ShadeLayer.expansion() > 0.01f) return "the shade is open";
+        String lockShadeBusy = com.os4.musiccover.shade.LockShadeController.busyReason();
+        if (lockShadeBusy != null) return lockShadeBusy;
         if (CoverPush.sCoverFadeWaiting || CoverPush.sCoverFadingOut != null
                 || CoverPush.sOwedSwap != null) {
             return "a cover push is in flight";
@@ -315,6 +317,7 @@ public final class HotReload {
             out.add(new Object[]{"mediacard", MediaCard.save()});
             out.add(new Object[]{"island", MiniPlayerRuntime.save()});
             out.add(new Object[]{"hlcompat", HyperLightCompat.save()});
+            out.add(new Object[]{"lockshade", com.os4.musiccover.shade.LockShadeController.save()});
             // The combines, and the policy flows the running collection actually reads: the
             // combine is collected once (stateIn Eagerly), so only those flows can still move it.
             out.add(new Object[]{"notifsink", Main.sNotificationSink.owners()});
@@ -676,6 +679,7 @@ public final class HotReload {
                 Object[] notifSink = null;
                 Object[] notifPolicy = null;
                 Object[] hlCompat = null;
+                Object[] lockShade = null;
                 android.view.View container = null;
                 for (Object[] f : features) {
                     if (f == null || f.length < 2 || !(f[0] instanceof String)) continue;
@@ -703,6 +707,9 @@ public final class HotReload {
                         case "hlcompat":
                             if (f[1] instanceof Object[]) hlCompat = (Object[]) f[1];
                             break;
+                        case "lockshade":
+                            if (f[1] instanceof Object[]) lockShade = (Object[]) f[1];
+                            break;
                         default:
                             break;
                     }
@@ -713,6 +720,7 @@ public final class HotReload {
                 final Object[] fNotifSink = notifSink;
                 final Object[] fNotifPolicy = notifPolicy;
                 final Object[] fHlCompat = hlCompat;
+                final Object[] fLockShade = lockShade;
                 final android.view.View fContainer = container;
                 if (fCore != null) step("core", () -> applyCore(fCore));
                 if (ctx == null) {
@@ -763,6 +771,9 @@ public final class HotReload {
                     }
                     if (!broken && fHlCompat != null) {
                         step("hyperlight compat", () -> HyperLightCompat.adopt(fHlCompat));
+                    }
+                    if (!broken && fLockShade != null) {
+                        step("lock shade", () -> com.os4.musiccover.shade.LockShadeController.adopt(fLockShade));
                     }
                 }
             } catch (Throwable t) {

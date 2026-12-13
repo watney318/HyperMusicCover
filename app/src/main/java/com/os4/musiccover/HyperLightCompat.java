@@ -57,6 +57,9 @@ public final class HyperLightCompat {
     private static volatile WeakReference<View> sRoot;
     private static volatile int sNsslBarState;
     private static volatile boolean sActive;
+    private static volatile boolean sBuiltInActive;
+    private static volatile int sBuiltInEnterGen;
+    private static volatile float sBuiltInBackdropAlpha = 1f;
     private static volatile boolean sLandscape;
     private static volatile float sTranslationX;
     private static volatile float sTranslationY;
@@ -168,12 +171,18 @@ public final class HyperLightCompat {
     // ------------------------------------------------------------------ public state
 
     public static boolean enabled() {
-        return Settings.HYPERLIGHT_COMPAT.on();
+        return Settings.HYPERLIGHT_COMPAT.on() || Settings.LOCK_SHADE.on();
     }
 
-    /** True only while compat is active on an unlocked lockscreen. */
+    /** True only while built-in LockShade owns the unlocked lockscreen notification centre. */
+    public static boolean isBuiltInActive() {
+        return sBuiltInActive && !Main.realKeyguardLocked();
+    }
+
+    /** True only while compat (external or built-in) is active on an unlocked lockscreen. */
     public static boolean active() {
-        return !Main.realKeyguardLocked() && Settings.HYPERLIGHT_COMPAT.on() && sActive;
+        return !Main.realKeyguardLocked()
+                && (sBuiltInActive || (Settings.HYPERLIGHT_COMPAT.on() && sActive));
     }
 
     /** True once the unlocked lockscreen shade has settled at rest (not pulling or switching). */
@@ -201,7 +210,7 @@ public final class HyperLightCompat {
     /** Fade alpha (0..1) matching HyperLight's pull-down backdrop reveal over progress 0.5..1.0. */
     public static float backdropAlpha() {
         if (!active()) return 1f;
-        return pullFadeAlpha(sTranslationY, sRootHeight);
+        return sBuiltInActive ? sBuiltInBackdropAlpha : pullFadeAlpha(sTranslationY, sRootHeight);
     }
 
     static int rootHeight() {
@@ -228,6 +237,21 @@ public final class HyperLightCompat {
         v = findKeyguardRootFromContainer();
         if (v != null) sRoot = new WeakReference<>(v);
         return v;
+    }
+
+    /** Updates safe horizontal insets from built-in LockShade landscape geometry. */
+    public static void setBuiltInLandscapeInsets(
+            boolean landscape, int screenWidth, int safeLeft, int safeRight) {
+        if (!sBuiltInActive && !landscape) return;
+        sLandscape = landscape;
+        if (landscape) {
+            if (screenWidth > 0) sScreenWidth = screenWidth;
+            sSafeLeft = Math.max(0, safeLeft);
+            sSafeRight = Math.max(0, safeRight);
+        } else {
+            sSafeLeft = 0;
+            sSafeRight = 0;
+        }
     }
 
     /** Left-half safe bounds `[left, right]` in screen pixels when active in landscape. */
@@ -281,20 +305,73 @@ public final class HyperLightCompat {
 
     public static void onSettingChanged(boolean on) {
         if (!on) {
+            if (sBuiltInActive) return;
             stopPreDraw();
             if (sActive) setActive(false, "setting-off");
             else HyperLightBackdrop.hide(false);
             CoverPush.retireCompat();
             return;
         }
+        com.os4.musiccover.shade.LockShadeController.setEnabled(false);
         CoverPush.precomposeCompatAsync();
         reevaluate("setting-on");
     }
 
+    /** Called by the built-in LockShade state machine when entering or leaving unlocked lockshade. */
+    public static void onBuiltInState(
+            boolean active, View root, View nssl, boolean landscape, Object panel) {
+        onBuiltInState(active, root, nssl, landscape, panel, false);
+    }
+
+    /** Called by the built-in LockShade state machine, preserving keyguard transition intent. */
+    public static void onBuiltInState(
+            boolean active, View root, View nssl, boolean landscape, Object panel,
+            boolean enteringKeyguard) {
+        if (panel != null) noteKeyguardPanel(panel);
+        if (nssl != null) sNssl = new WeakReference<>(nssl);
+        if (root != null) sRoot = new WeakReference<>(root);
+        sLandscape = landscape;
+        if (sBuiltInActive == active && sActive == active) return;
+        sBuiltInActive = active;
+        if (active) {
+            if (root != null) readRootMetrics(root);
+        } else {
+            sBuiltInBackdropAlpha = 1f;
+            sTranslationX = 0f;
+            sTranslationY = 0f;
+            sRootAlpha = 1f;
+        }
+        com.os4.musiccover.immersive.ImmersiveHost.onLockShadeState(active, enteringKeyguard);
+        if (active != sActive) {
+            String reason = active ? "lockshade" : (enteringKeyguard ? "lockshade-keyguard" : "lockshade-exit");
+            setActive(active, reason, enteringKeyguard);
+        }
+    }
+
+    /** Pushes per-frame LockShade transforms to downstream cover/card/lyrics layers. */
+    public static void onBuiltInFrame(
+            float tx, float ty, float alpha, int height, float backdropAlpha) {
+        sTranslationX = tx;
+        sTranslationY = ty;
+        sRootAlpha = alpha;
+        sRootHeight = height;
+        sBuiltInBackdropAlpha = backdropAlpha;
+        com.os4.musiccover.immersive.ImmersiveHost.onLockShadeFrame(
+                tx, ty, alpha, backdropAlpha);
+        if (active()) {
+            HyperLightBackdrop.syncHostAlpha();
+            if (Settings.LYRIC_HDR.on()) {
+                LockLyrics.syncCompatWindow();
+            }
+        }
+    }
+
     public static void onRealKeyguardChanged(boolean realLocked) {
         if (realLocked) {
+            com.os4.musiccover.shade.LockShadeController.onRealKeyguardShown("real-keyguard");
+            sBuiltInActive = false;
             stopPreDraw();
-            if (sActive) setActive(false, "real-keyguard");
+            if (sActive) setActive(false, "real-keyguard", true);
             else HyperLightBackdrop.hide(false);
             return;
         }
@@ -318,6 +395,7 @@ public final class HyperLightCompat {
     }
 
     public static void reevaluate(String why) {
+        if (sBuiltInActive) return;
         boolean compatOn = Settings.HYPERLIGHT_COMPAT.on();
         boolean realLocked = Main.realKeyguardLocked();
         Object panel = currentPanel();
@@ -343,38 +421,71 @@ public final class HyperLightCompat {
     }
 
     private static void setActive(boolean now, String why) {
+        setActive(now, why, false);
+    }
+
+    private static void setActive(boolean now, String why, boolean enteringKeyguard) {
         sActive = now;
+        final int enterGen = ++sBuiltInEnterGen;
         Xp.log(TAG + (now ? "entered" : "exited") + " (" + why + ")");
         if (now) {
-            ensurePreDraw();
+            if (!sBuiltInActive) ensurePreDraw();
             CoverPush.precomposeCompatAsync();
             LockLyrics.clearLeavingForCompat();
             if (Main.clockHeld()) {
                 ClockCollapse.enter(false, false, "hyperlight-nc");
             }
-            if (Main.sCoverMode && Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD) {
-                ViewGroup bg = CoverPush.coverLayer();
-                if (bg != null) {
-                    CoverCardLayer.attach(bg);
-                    CoverCardLayer.style(Settings.COVER_STYLE.get());
-                    CoverCardLayer.playback(Main.sCoverCardPlaying);
-                }
-            }
             syncCompatCover(false);
-            ClockGlass.applyGlassBrightness();
-            if (Main.sCoverMode) AodColour.recolorClock();
-            CoverCardLayer.refresh();
-            MediaCard.applyMediaCard();
-            LockLyrics.attach();
-            LockLyrics.refresh();
-            LockIslands.INSTANCE.invalidate("hyperlight-enter");
-            MiniPlayerRuntime.refresh();
-            Main.startBlurSync("hyperlight-enter");
+            if (!sBuiltInActive) {
+                if (Main.sCoverMode && Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD) {
+                    ViewGroup bg = CoverPush.coverLayer();
+                    if (bg != null) {
+                        CoverCardLayer.attach(bg);
+                        CoverCardLayer.style(Settings.COVER_STYLE.get());
+                        CoverCardLayer.playback(Main.sCoverCardPlaying);
+                    }
+                }
+                ClockGlass.applyGlassBrightness();
+                if (Main.sCoverMode) AodColour.recolorClock();
+                CoverCardLayer.refresh();
+                MediaCard.applyMediaCard();
+                LockLyrics.attach();
+                LockLyrics.refresh();
+                LockIslands.INSTANCE.invalidate("hyperlight-enter");
+                MiniPlayerRuntime.refresh();
+                Main.startBlurSync("hyperlight-enter");
+            } else {
+                // Split secondary subsystem refreshes across the next two animation frames so
+                // pull-down and CC -> NC switch frame 0 stays comfortably inside 8.3ms.
+                Gen.post(() -> {
+                    if (!Gen.live() || !sBuiltInActive || !sActive || sBuiltInEnterGen != enterGen) return;
+                    if (Main.sCoverMode && Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD) {
+                        ViewGroup bg = CoverPush.coverLayer();
+                        if (bg != null) {
+                            CoverCardLayer.attach(bg);
+                            CoverCardLayer.style(Settings.COVER_STYLE.get());
+                            CoverCardLayer.playback(Main.sCoverCardPlaying);
+                        }
+                    }
+                    ClockGlass.applyGlassBrightness();
+                    if (Main.sCoverMode) AodColour.recolorClock();
+                    CoverCardLayer.refresh();
+                    LockIslands.INSTANCE.invalidate("hyperlight-enter");
+                    MiniPlayerRuntime.onBuiltInShadeMaterialChanged();
+                    Gen.post(() -> {
+                        if (!Gen.live() || !sBuiltInActive || !sActive || sBuiltInEnterGen != enterGen) return;
+                        MediaCard.applyMediaCard();
+                        LockLyrics.attach();
+                        LockLyrics.refresh();
+                        Main.startBlurSync("hyperlight-enter");
+                    });
+                });
+            }
         } else {
             stopPreDraw();
             HyperLightBackdrop.hide(false);
             LockLyrics.onCompatExited();
-            if (!Main.realKeyguardLocked()) {
+            if (!Main.realKeyguardLocked() && !enteringKeyguard) {
                 ClockCollapse.release("hyperlight-nc-exit");
                 CoverCardLayer.hideNow();
                 CoverMorphLayer.cancel();
@@ -383,7 +494,7 @@ public final class HyperLightCompat {
                 LockLyrics.refresh();
             }
             LockIslands.INSTANCE.onCompatExited();
-            MiniPlayerRuntime.refresh();
+            MiniPlayerRuntime.onBuiltInShadeMaterialChanged();
             MiniPlayerRuntime.checkStackFloor();
             Gen.postDelayed(MiniPlayerRuntime::checkStackFloor, 120L);
         }
@@ -540,6 +651,12 @@ public final class HyperLightCompat {
     }
 
     /** Host references preserved across hot reload so unlocked compat keeps working at once. */
+    public static boolean isBuiltInTopAnchored() {
+        return sBuiltInActive
+                && (com.os4.musiccover.shade.LockShadeLayout.isPortraitNoSinkActive()
+                || com.os4.musiccover.shade.LockShadeLayout.isLandscapeDualColumn());
+    }
+
     public static Object[] save() {
         WeakReference<View> nRef = sNssl;
         return new Object[]{currentPanel(), nRef == null ? null : nRef.get(), keyguardRootView()};
@@ -563,6 +680,8 @@ public final class HyperLightCompat {
             HyperLightBackdrop.hide(false);
         }
         HyperLightBackdrop.retire();
+        sBuiltInActive = false;
+        sBuiltInBackdropAlpha = 1f;
         sNsslBarState = 0;
         sTranslationX = 0f;
         sTranslationY = 0f;
@@ -576,6 +695,7 @@ public final class HyperLightCompat {
         boolean intercept = hasPanel && readInterceptInvisible(panel);
         View root = keyguardRootView();
         return "enabled=" + enabled()
+                + " builtIn=" + sBuiltInActive
                 + " active=" + active()
                 + " rawActive=" + sActive
                 + " settled=" + isSettledOpen()

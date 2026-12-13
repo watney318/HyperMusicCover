@@ -110,6 +110,8 @@ internal interface RowState {
     /** The lock screen's own view for an island: the media card's header, a notification row. */
     fun nativeFor(key: String): View?
     fun expandedKey(): String?
+    /** The currently expanded Tier 1 island (music or immersive scene), or null if none. */
+    fun expandedTier1Key(): String?
     fun groupLead(key: String): String?
     /** Refresh had nothing to bind the pill's island to: it still holds another's picture. */
     val pillUnbound: Boolean

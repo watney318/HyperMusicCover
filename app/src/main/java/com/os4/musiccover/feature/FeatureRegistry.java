@@ -83,7 +83,7 @@ public final class FeatureRegistry {
     static final List<Target> TARGETS = Arrays.asList(
             new Target("SystemUI",
                     packages("com.android.systemui"),
-                    processes("com.android.systemui"),
+                    processes(),
                     true, Main::findContainer, Main::systemUiFeatures),
             single("MiWallpaper",
                     packages("com.miui.miwallpaper"),

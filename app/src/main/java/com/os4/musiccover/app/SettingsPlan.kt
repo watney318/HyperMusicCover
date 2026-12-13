@@ -55,6 +55,9 @@ internal object SettingsPlan {
         SettingSpec.PICKUP,
         SettingSpec.PICKUP_CARD,
         SettingSpec.HYPERLIGHT_COMPAT,
+        SettingSpec.LOCK_SHADE,
+        SettingSpec.LOCK_SHADE_CONFIG,
+        SettingSpec.HYPERLIGHT_SFG_API,
     )
 
     /** The rest of the lyric style's entry. */

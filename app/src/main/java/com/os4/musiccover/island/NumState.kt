@@ -5,7 +5,10 @@ import com.os4.musiccover.Xp
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import com.os4.musiccover.HyperLightCompat
 import java.lang.ref.WeakReference
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -36,6 +39,12 @@ internal object NumState {
 
     private var modelRef: WeakReference<Any>? = null
     private var countRef: WeakReference<View>? = null
+    private var cachedRefactorField: Field? = null
+    private var cachedProviderGetMethod: Method? = null
+    private var cachedGetOwnScrollYMethod: Method? = null
+    private var cachedGetOverScrollerMethod: Method? = null
+    private var cachedAbortAnimationMethod: Method? = null
+    private var cachedSetOwnScrollYMethod: Method? = null
 
     /** For `op mini` / `op numstate`: the last few things done here. */
     private val log = ArrayDeque<String>()
@@ -145,10 +154,20 @@ internal object NumState {
 
     // ---------------------------------------------------------------- the model and its state
 
+    @Volatile
+    private var fallbackStackProvider: (() -> View?)? = null
+
+    fun setFallbackStackProvider(provider: (() -> View?)?) {
+        fallbackStackProvider = provider
+    }
+
     /** The stack's container model (NotificationContainerViewModel). */
+    private fun resolveStack(): View? =
+        MiniPlayerRuntime.stackForProbe() ?: fallbackStackProvider?.invoke()
+
     fun model(): Any? {
         modelRef?.get()?.let { return it }
-        val stack = MiniPlayerRuntime.stackForProbe() ?: return null
+        val stack = resolveStack() ?: return null
         return runCatching {
             val controller = Xp.getObjectField(stack, "mController")
             val injector = Xp.getObjectField(controller, "mNsslControllerInjector")
@@ -164,6 +183,12 @@ internal object NumState {
     fun state(): String? = runCatching {
         (value(model() ?: return null, "getCurrentsStackState") as Enum<*>).name
     }.getOrNull()
+
+    /** True when SystemUI's notification stack is currently folded in NUMBER state. */
+    @JvmStatic fun isInNumberState(): Boolean {
+        val s = state()
+        return if (s != null) s == "NUMBER" else inNumber == true
+    }
 
     /** The stack is moving between states on its own (a scroll or the fold's fade). */
     fun busy(): Boolean = runCatching {
@@ -190,11 +215,41 @@ internal object NumState {
         return (bound - top).toInt()
     }
 
+    private fun findFieldWalking(cls: Class<*>, name: String): Field? {
+        var c: Class<*>? = cls
+        while (c != null && c != Any::class.java) {
+            try {
+                return c.getDeclaredField(name).apply { isAccessible = true }
+            } catch (_: NoSuchFieldException) {
+                c = c.superclass
+            }
+        }
+        return null
+    }
+
+    private fun resolveRefactor(model: Any): Any? {
+        val rf = cachedRefactorField?.takeIf { it.declaringClass.isInstance(model) }
+            ?: findFieldWalking(model.javaClass, "notifContainerRefactor")
+                ?.also { cachedRefactorField = it } ?: return null
+        val lazyOrProv = rf.get(model) ?: return null
+        val gm = cachedProviderGetMethod?.takeIf { it.declaringClass.isInstance(lazyOrProv) }
+            ?: lazyOrProv.javaClass.getMethod("get").apply { isAccessible = true }
+                .also { cachedProviderGetMethod = it }
+        return gm.invoke(lazyOrProv)
+    }
+
+    private fun readOwnScrollYFast(refactor: Any): Int {
+        val m = cachedGetOwnScrollYMethod?.takeIf { it.declaringClass.isInstance(refactor) }
+            ?: refactor.javaClass.getMethod("getOwnScrollY").apply { isAccessible = true }
+                .also { cachedGetOwnScrollYMethod = it }
+        return (m.invoke(refactor) as Number).toInt()
+    }
+
     /** The stack's own scroll now; null unread. */
     fun scrollY(): Int? = runCatching {
         val model = model() ?: return null
-        (Xp.callMethod(Xp.callMethod(Xp.getObjectField(model, "notifContainerRefactor"), "get"),
-            "getOwnScrollY") as Number).toInt()
+        val refactor = resolveRefactor(model) ?: return null
+        readOwnScrollYFast(refactor)
     }.getOrNull()
 
     /**
@@ -220,7 +275,7 @@ internal object NumState {
         }.getOrDefault(0f)
         // The stack's own reading of its pull at the top, should the model's not carry it.
         val fromStack = runCatching {
-            (Xp.callMethod(MiniPlayerRuntime.stackForProbe() ?: return@runCatching 0f,
+            (Xp.callMethod(resolveStack() ?: return@runCatching 0f,
                 "getCurrentOverScrollAmount", true) as Number).toFloat()
         }.getOrDefault(0f)
         return if (kotlin.math.abs(fromStack) > kotlin.math.abs(fromModel)) fromStack else fromModel
@@ -231,7 +286,7 @@ internal object NumState {
         val m = model()?.let {
             (Xp.callMethod(Xp.getObjectField(Xp.getObjectField(it, "overScrollAmount"), "flow"), "getValue") as Number).toInt()
         }
-        val s = MiniPlayerRuntime.stackForProbe()?.let {
+        val s = resolveStack()?.let {
             (Xp.callMethod(it, "getCurrentOverScrollAmount", true) as Number).toInt()
         }
         "$m/$s"
@@ -244,7 +299,7 @@ internal object NumState {
      * spread, aimed there, stood at 0.57 for seconds, sent there again and again.
      */
     fun maxScroll(): Int? = runCatching {
-        (Xp.callMethod(MiniPlayerRuntime.stackForProbe() ?: return null, "getScrollRange") as Number).toInt()
+        (Xp.callMethod(resolveStack() ?: return null, "getScrollRange") as Number).toInt()
     }.getOrNull()
 
     /** Where the list rests: the strategy's place, as far as the stack can scroll. */
@@ -280,9 +335,17 @@ internal object NumState {
     fun scrollTo(state: String): Int? = runCatching { scrollFor(model() ?: return null, state) }.getOrNull()
 
     /** The stack scrolled to [state]: animated on the screen-on scroll's spring, or set. */
-    fun goTo(state: String, anim: Boolean = true, why: String): String = runCatching {
+    fun goTo(state: String, anim: Boolean = true, why: String): String =
+        goTo(state, anim, false, why)
+
+    /**
+     * The stack scrolled to [state]. When [useStateChangeEase] is true, prefers OEM
+     * `NotificationStackScrollLayoutInjector.notifScrollYEaseStyle` (spring 1.0, 0.5) and
+     * `NotificationTopChangeType.STATE_CHANGED` to match lockscreen num-state unfold.
+     */
+    fun goTo(state: String, anim: Boolean, useStateChangeEase: Boolean, why: String): String = runCatching {
         val model = model() ?: return "no model"
-        val stack = MiniPlayerRuntime.stackForProbe() ?: return "no stack"
+        val stack = resolveStack() ?: return "no stack"
         val y = scrollFor(model, state)
         val refactor = Xp.callMethod(Xp.getObjectField(model, "notifContainerRefactor"), "get")
         val scroller = Xp.callMethod(refactor, "getOverScroller")
@@ -293,16 +356,40 @@ internal object NumState {
             Xp.callMethod(stack, "setOwnScrollY", y)
             "scrollY $cur -> $y (set)"
         } else {
-            val animator = Xp.callMethod(Xp.getObjectField(model, "notificationScreenOnOffAnimator"), "get")
-            val ease = animator.javaClass.getField("screenOnScrollYEaseStyle").get(null)
+            val ease = if (useStateChangeEase) {
+                runCatching {
+                    val nsslInj = Xp.getObjectField(stack, "mNsslInjector")
+                    if (nsslInj != null) Xp.getObjectField(nsslInj, "notifScrollYEaseStyle") else null
+                }.getOrNull()
+            } else {
+                null
+            } ?: run {
+                val animator = Xp.callMethod(Xp.getObjectField(model, "notificationScreenOnOffAnimator"), "get")
+                animator.javaClass.getField("screenOnScrollYEaseStyle").get(null)
+            }
+            val changeType = if (useStateChangeEase) {
+                runCatching { topChangeType(injector, "STATE_CHANGED") }.getOrElse {
+                    topChangeType(injector, "NOTIFS_CHANGED")
+                }
+            } else {
+                topChangeType(injector, "NOTIFS_CHANGED")
+            }
             Xp.callMethod(scroller, "startFolmeScroll", 0, cur, y - cur, 0, ease)
             Xp.callMethod(stack, "animateScroll")
-            Xp.callMethod(injector, "onStartScroll", y.toFloat(), topChangeType(injector, "NOTIFS_CHANGED"))
-            "scrollY $cur -> $y (folme)"
+            Xp.callMethod(injector, "onStartScroll", y.toFloat(), changeType)
+            if (useStateChangeEase) "scrollY $cur -> $y (folme-state)" else "scrollY $cur -> $y (folme)"
         }
         trace("$why: to $state, $done")
         done
     }.getOrElse { trace("$why: to $state failed: $it"); "failed: $it" }
+
+    /** True when the notification stack's OverScroller is currently animating a scroll. */
+    fun isScrollAnimating(): Boolean = runCatching {
+        val model = model() ?: return false
+        val refactor = resolveRefactor(model) ?: return false
+        val scroller = Xp.callMethod(refactor, "getOverScroller") ?: return false
+        Xp.callMethod(scroller, "isFinished") == false
+    }.getOrDefault(false)
 
     /**
      * The stack put at scroll [y] this frame, no animation (a finger has it): as goTo's unanimated
@@ -310,11 +397,24 @@ internal object NumState {
      */
     fun setScroll(y: Int): Boolean = runCatching {
         val model = model() ?: return false
-        val stack = MiniPlayerRuntime.stackForProbe() ?: return false
-        val refactor = Xp.callMethod(Xp.getObjectField(model, "notifContainerRefactor"), "get")
-        if ((Xp.callMethod(refactor, "getOwnScrollY") as Number).toInt() == y) return true
-        Xp.callMethod(Xp.callMethod(refactor, "getOverScroller"), "abortAnimation")
-        Xp.callMethod(stack, "setOwnScrollY", y)
+        val stack = resolveStack() ?: return false
+        val refactor = resolveRefactor(model) ?: return false
+        if (readOwnScrollYFast(refactor) == y) return true
+        val scrollerMethod = cachedGetOverScrollerMethod?.takeIf { it.declaringClass.isInstance(refactor) }
+            ?: refactor.javaClass.getMethod("getOverScroller").apply { isAccessible = true }
+                .also { cachedGetOverScrollerMethod = it }
+        val scroller = scrollerMethod.invoke(refactor)
+        if (scroller != null) {
+            val abort = cachedAbortAnimationMethod?.takeIf { it.declaringClass.isInstance(scroller) }
+                ?: scroller.javaClass.getMethod("abortAnimation").apply { isAccessible = true }
+                    .also { cachedAbortAnimationMethod = it }
+            abort.invoke(scroller)
+        }
+        val setScroll = cachedSetOwnScrollYMethod?.takeIf { it.declaringClass.isInstance(stack) }
+            ?: stack.javaClass.getMethod("setOwnScrollY", Int::class.javaPrimitiveType).apply {
+                isAccessible = true
+            }.also { cachedSetOwnScrollYMethod = it }
+        setScroll.invoke(stack, y)
         true
     }.getOrDefault(false)
 
@@ -401,7 +501,7 @@ internal object NumState {
     private const val FOLD_SETTLE_MS = 350L
 
     private val foldCheck = Runnable {
-        if (!folding || !LockIslands.foldsToCount()) return@Runnable
+        if (!folding || HyperLightCompat.isBuiltInActive() || !LockIslands.foldsToCount()) return@Runnable
         // The list the spread opened, passing through the pile on its way: not folded back.
         if (LockIslands.spreadingNow()) { trace("pile check skipped: spread ($foldWhy)"); return@Runnable }
         if (busy()) { foldIfPiled(foldWhy); return@Runnable }
@@ -431,9 +531,9 @@ internal object NumState {
         if (changed) trace(if (hide) "count hidden" else "count shown")
     }
 
-    private fun countView(): View? {
+    @JvmStatic fun countView(): View? {
         countRef?.get()?.takeIf { it.isAttachedToWindow }?.let { return it }
-        val root = MiniPlayerRuntime.stackForProbe()?.rootView ?: return null
+        val root = resolveStack()?.rootView ?: return null
         val queue = ArrayDeque<View>().apply { add(root) }
         while (queue.isNotEmpty()) {
             val v = queue.removeFirst()

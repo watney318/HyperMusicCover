@@ -128,21 +128,54 @@ internal fun ShadePageView(
                     }
                 }
 
-                SmallTitle(text = stringResource(R.string.shade_section_compat))
+                SmallTitle(text = stringResource(R.string.shade_section_lockshade))
                 AppCard(modifier = Modifier.nextCard()) {
                     Column {
                         SettingsNotices(alive = module.alive)
                         SwitchPreference(
-                            title = stringResource(R.string.shade_hyperlight_compat),
-                            summary = stringResource(R.string.shade_hyperlight_compat_summary),
-                            checked = module.hyperLightCompat,
+                            title = stringResource(R.string.lockshade_enabled),
+                            summary = stringResource(R.string.lockshade_enabled_summary),
+                            checked = module.lockShade,
                             enabled = compatEnabled,
                             onCheckedChange = { on ->
-                                module = module.copy(hyperLightCompat = on)
-                                ModuleBridge.setHyperLightCompat(context, on)
+                                module = module.copy(
+                                    lockShade = on,
+                                    hyperLightCompat = if (on) false else module.hyperLightCompat,
+                                )
+                                ModuleBridge.setLockShade(context, on)
+                            },
+                        )
+                        top.yukonga.miuix.kmp.preference.ArrowPreference(
+                            title = stringResource(R.string.lockshade_customize_entry),
+                            summary = stringResource(R.string.lockshade_customize_summary),
+                            enabled = compatEnabled,
+                            onClick = {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        context,
+                                        com.os4.musiccover.app.LockShadeActivity::class.java,
+                                    ),
+                                )
                             },
                         )
                     }
+                }
+
+                SmallTitle(text = stringResource(R.string.shade_section_compat))
+                AppCard(modifier = Modifier.nextCard()) {
+                    SwitchPreference(
+                        title = stringResource(R.string.shade_hyperlight_compat),
+                        summary = stringResource(R.string.shade_hyperlight_compat_summary),
+                        checked = module.hyperLightCompat,
+                        enabled = compatEnabled,
+                        onCheckedChange = { on ->
+                            module = module.copy(
+                                hyperLightCompat = on,
+                                lockShade = if (on) false else module.lockShade,
+                            )
+                            ModuleBridge.setHyperLightCompat(context, on)
+                        },
+                    )
                 }
             }
         }

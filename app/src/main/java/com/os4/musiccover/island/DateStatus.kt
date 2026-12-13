@@ -319,6 +319,12 @@ internal object DateStatus {
     /** Moved, and drawn at the date, now. */
     private fun active(): Boolean = enabled() && lastAlive
 
+    /** True while DateStatus renders DND (勿扰) next to the clock date instead of at bottom. */
+    @JvmStatic fun hidesZenAtBottom(): Boolean = active()
+
+    /** Last observed NotificationNumStateView for external bottom-bar sync/hiding. */
+    @JvmStatic fun numStateView(): View? = numStateRef?.get()
+
     private fun enabled(): Boolean {
         if (!switchRead) {
             val c = ctx ?: Main.appContext() ?: return false

@@ -2,6 +2,7 @@ package com.os4.musiccover.island
 
 import com.os4.musiccover.cover.CoverMorphMotion
 import com.os4.musiccover.Gen
+import com.os4.musiccover.HyperLightCompat
 import com.os4.musiccover.Xp
 import android.graphics.Matrix
 import android.view.Choreographer
@@ -217,6 +218,9 @@ internal class GroupMotion(
             }
         }
         val next = MiniCardMorph(lead, native, toNative, rowHost.morphListener,
+            nativeDy = if (toNative && HyperLightCompat.isBuiltInActive()) {
+                { stackHost.settleDy(native, emptyList()) }
+            } else null,
             restBox = if (g.musicSmall) { { views.smallBoxOnScreen() } } else null,
             circle = g.musicSmall && !views.stackedStyle())
         // The other island's row, if the stack has it laid out already: coming down it always

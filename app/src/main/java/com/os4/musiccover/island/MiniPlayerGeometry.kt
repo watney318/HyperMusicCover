@@ -18,6 +18,33 @@ internal object MiniPlayerGeometry {
     const val COMPAT_BOTTOM_RESERVE_INSET_EXTRA_DP = 24f
     const val COMPAT_TOP_SLOP_DP = 10f
     const val COMPAT_SIDE_SLOP_DP = 6f
+    const val BOTTOM_EDGE_STRIP_MIN_DP = 36f
+    const val BOTTOM_EDGE_STRIP_INSET_EXTRA_DP = 12f
+
+    /**
+     * Desired height (in px) of the full-width bottom-edge swipe strip below a visible super
+     * island: at least 36dp and at least nav-bar inset + 12dp.
+     */
+    fun bottomEdgeStripReservePx(navBottomInsetPx: Int, density: Float): Float =
+        max(navBottomInsetPx.coerceAtLeast(0) + BOTTOM_EDGE_STRIP_INSET_EXTRA_DP * density,
+            BOTTOM_EDGE_STRIP_MIN_DP * density)
+
+    /**
+     * Top Y (screen px) of the bottom-edge swipe strip when a super island is visible.
+     * Clamped at or below [visualBottomOnScreen] so tapping any pixel of the island or its side
+     * shortcut discs always hits them; only empty touch slop below their visual bottom is yielded.
+     * Returns [Float.POSITIVE_INFINITY] when there is no room below [visualBottomOnScreen].
+     */
+    fun bottomEdgeStripTopOnScreen(
+        visualBottomOnScreen: Float,
+        hostBottomOnScreen: Float,
+        navBottomInsetPx: Int,
+        density: Float,
+    ): Float {
+        if (hostBottomOnScreen <= visualBottomOnScreen) return Float.POSITIVE_INFINITY
+        val desiredTop = hostBottomOnScreen - bottomEdgeStripReservePx(navBottomInsetPx, density)
+        return max(desiredTop, visualBottomOnScreen)
+    }
 
     /**
      * Bottom screen band reserved for swiping up to dismiss HyperLight's unlocked notification

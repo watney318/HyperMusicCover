@@ -32,7 +32,7 @@ public final class ClockRoom {
      * reach up still push it as they always did.
      */
     public static float roomForRows(float requested) {
-        if (HyperLightCompat.active()) {
+        if (HyperLightCompat.active() && !HyperLightCompat.isBuiltInActive()) {
             return resetClockRoom(requested);
         }
         float spread = spreadClockY(requested);
@@ -84,7 +84,7 @@ public final class ClockRoom {
 
     /** roomForRows at once, for a caller that eases its own way there (ClockCollapse.exitY). */
     static float roomForRowsNow(float requested) {
-        if (HyperLightCompat.active()) return requested;
+        if (HyperLightCompat.active() && !HyperLightCompat.isBuiltInActive()) return requested;
         // The yes/no that goes with this y, re-thrown if the rows changed under it.
         NotifPresence.recheck();
         sRoomUnobstructed = requested >= Float.MAX_VALUE / 2f;
@@ -279,6 +279,15 @@ public final class ClockRoom {
         sRoomShown = Float.NaN;
         sRoomRaw = Float.NaN;
         sRoomUnobstructed = false;
+    }
+
+    /** Clears transient easing state when unlocked LockShade closes so next session starts fresh. */
+    public static void clearTransientEase() {
+        Gen.unframe(ROOM_FRAME);
+        sRoomEasing = false;
+        sRoomSoft = 0f;
+        sRoomShown = Float.NaN;
+        sRoomRaw = Float.NaN;
     }
 
     /**

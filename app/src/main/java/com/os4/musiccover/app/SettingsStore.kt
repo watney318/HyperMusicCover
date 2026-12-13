@@ -253,6 +253,13 @@ object SettingsStore {
             transit = p.getBoolean(SettingSpec.TRANSIT.key, state.transit),
             pickup = p.getBoolean(SettingSpec.PICKUP.key, state.pickup),
             hyperLightCompat = p.getBoolean(SettingSpec.HYPERLIGHT_COMPAT.key, state.hyperLightCompat),
+            lockShade = p.getBoolean(SettingSpec.LOCK_SHADE.key, state.lockShade),
+            lockShadeConfig = p.getString(SettingSpec.LOCK_SHADE_CONFIG.key, state.lockShadeConfig)
+                ?: state.lockShadeConfig,
+            hyperLightSfgApi = p.getBoolean(
+                SettingSpec.HYPERLIGHT_SFG_API.key,
+                state.hyperLightSfgApi,
+            ),
             wallpaperTransitionBlur = p.getBoolean(
                 SettingSpec.WALLPAPER_TRANSITION_BLUR.key,
                 state.wallpaperTransitionBlur,

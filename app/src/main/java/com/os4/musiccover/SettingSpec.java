@@ -201,4 +201,24 @@ public final class SettingSpec {
      * lockscreen notification centre. Off by default; gated on runtime HyperLight signals.
      */
     public static final SettingSpec HYPERLIGHT_COMPAT = bool("hyperlightcompat", false);
+
+    // ---------------------------------------------------------------- built-in lockshade
+
+    /**
+     * Built-in unlocked lockscreen-integrated notification centre. Off by default and mutually
+     * exclusive with {@link #HYPERLIGHT_COMPAT}.
+     */
+    public static final SettingSpec LOCK_SHADE = bool("lockshade", false);
+
+    /**
+     * JSON configuration for the built-in lockscreen notification centre (cover scale, blur /
+     * native soft-glass material, custom background source, no-sink anchoring, clear-all bar).
+     */
+    public static final SettingSpec LOCK_SHADE_CONFIG = text("lockshadeconfig", "");
+
+    /**
+     * Use HyperLight SFG API (read-only ContentProvider + 0x484C5347 isolation tag) for soft glass
+     * material instead of the legacy passive/tag-spoofing compatibility path.
+     */
+    public static final SettingSpec HYPERLIGHT_SFG_API = bool("hyperlightsfgapi", false);
 }

@@ -229,6 +229,13 @@ public final class ImmersiveHost {
     private static float sFadeTo = 1f;
     private static ValueAnimator sFadeAnim;
 
+    /** Latest LockShade (unlocked notification shade) transform, mirrored to prepared scenes. */
+    private static boolean sShadeActive;
+    private static float sShadeTx;
+    private static float sShadeTy;
+    private static float sShadeAlpha = 1f;
+    private static float sShadeBackdropAlpha = 1f;
+
     /** The screen was lit on the last look, and whether the doze since is the full-screen one. */
     private static boolean sWasLit = true;
     private static boolean sFullDoze;
@@ -822,6 +829,11 @@ public final class ImmersiveHost {
      * without a page being up.
      */
     public static void retire() {
+        sShadeActive = false;
+        sShadeTx = 0f;
+        sShadeTy = 0f;
+        sShadeAlpha = 1f;
+        sShadeBackdropAlpha = 1f;
         sMain.removeCallbacks(LEAVE_CHECK);
         sMain.removeCallbacks(LET_GO_EXPIRED);
         sMain.removeCallbacks(RELEASE_UNLOCKED);
@@ -882,6 +894,8 @@ public final class ImmersiveHost {
                         sPrepared.add(s);
                         try {
                             s.prepare(slot);
+                            s.setShadeTransform(sShadeActive, sShadeTx, sShadeTy,
+                                    sShadeAlpha, sShadeBackdropAlpha);
                         } catch (Throwable t) {
                             Xp.w(TAG + s.id() + " prepare failed: " + t);
                         }
@@ -1315,6 +1329,58 @@ public final class ImmersiveHost {
         if (a != null) a.cancel();
         sSwapOut = null;
         sEdgeFromSwap = false;
+    }
+
+    /** Called by HyperLightCompat when the built-in LockShade enters or exits. */
+    public static void onLockShadeState(boolean active, boolean enteringKeyguard) {
+        if (active) {
+            sShadeActive = true;
+            pushShadeTransform();
+            return;
+        }
+        sShadeActive = false;
+        sShadeTx = 0f;
+        sShadeTy = 0f;
+        sShadeAlpha = 1f;
+        sShadeBackdropAlpha = 1f;
+        if (!enteringKeyguard) {
+            // Hide before resetting transforms back to rest so the ground surface never flashes
+            // back onto screen for one frame after LockShade finishes dismissing.
+            apply();
+        }
+        pushShadeTransform();
+    }
+
+    /** Called per frame by HyperLightCompat while LockShade is animating. */
+    public static void onLockShadeFrame(
+            float tx, float ty, float alpha, float backdropAlpha) {
+        if (!sShadeActive) return;
+        sShadeTx = tx;
+        sShadeTy = ty;
+        sShadeAlpha = alpha;
+        sShadeBackdropAlpha = backdropAlpha;
+        pushShadeTransform();
+    }
+
+    private static void pushShadeTransform() {
+        boolean active = sShadeActive;
+        float tx = active ? sShadeTx : 0f;
+        float ty = active ? sShadeTy : 0f;
+        float alpha = active ? sShadeAlpha : 1f;
+        float backdropAlpha = active ? sShadeBackdropAlpha : 1f;
+        for (ImmersiveScene s : sPrepared) {
+            try {
+                s.setShadeTransform(active, tx, ty, alpha, backdropAlpha);
+            } catch (Throwable t) {
+                Xp.w(TAG + s.id() + " shade transform failed: " + t);
+            }
+        }
+        EdgeBlurView edge = sEdge;
+        if (edge != null) {
+            edge.setTranslationX(tx);
+            edge.setTranslationY(ty);
+            edge.setAlpha(backdropAlpha);
+        }
     }
 
     private static boolean onLockScreen() {

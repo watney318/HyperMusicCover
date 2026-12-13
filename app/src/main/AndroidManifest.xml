@@ -20,6 +20,8 @@
     <queries>
         <!-- 指纹快捷功能's app picker: the launchable apps, with their names and icons. -->
         <package android:name="com.android.systemui" />
+        <!-- HyperLight SFG API probe from the Material settings screen. -->
+        <package android:name="com.kiminonawa.HyperLight" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -149,6 +151,24 @@
             android:theme="@style/Theme.HyperMusicCover" />
 
         <activity
+            android:name=".app.MaterialActivity"
+            android:exported="false"
+            android:label="@string/features_material_title"
+            android:theme="@style/Theme.HyperMusicCover" />
+
+        <activity
+            android:name=".app.LockShadeActivity"
+            android:exported="false"
+            android:label="@string/lockshade_page_title"
+            android:theme="@style/Theme.HyperMusicCover" />
+
+        <activity
+            android:name=".app.LockShadeStyleActivity"
+            android:exported="false"
+            android:label="@string/lockshade_page_title"
+            android:theme="@style/Theme.HyperMusicCover" />
+
+        <activity
             android:name=".app.MiniPlayerActivity"
             android:exported="false"
             android:label="@string/features_mini_title"
@@ -208,5 +228,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Read-only provider exposing strictly the user-selected LockShade background JPEGs to SystemUI. -->
+        <provider
+            android:name=".app.LockShadeBgProvider"
+            android:authorities="com.github.zyl6932.HyperMusicCover.lockshadebg"
+            android:exported="true" />
     </application>
 </manifest>

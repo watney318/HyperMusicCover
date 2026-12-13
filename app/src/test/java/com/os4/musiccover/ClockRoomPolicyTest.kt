@@ -40,4 +40,12 @@ class ClockRoomPolicyTest {
         assertEquals(2000f, ClockRoomPolicy.resolve(2000f, 1400f, 2600f))
         assertEquals(2200f, ClockRoomPolicy.resolve(2000f, 2200f, 2600f))
     }
+
+    @Test fun unshiftedStackYRemovesRootPanelTranslationOnlyWhenBuiltInLockShadeActive() {
+        // Built-in LockShade pulling down with root translationY = -1200f leaves screen stackY negative.
+        assertEquals(1500f, ClockRoomPolicy.unshiftedStackY(300f, true, -1200f), 0.01f)
+        // Inactive or real lockscreen leaves screen stackY untouched.
+        assertEquals(300f, ClockRoomPolicy.unshiftedStackY(300f, false, -1200f), 0.01f)
+        assertEquals(1500f, ClockRoomPolicy.unshiftedStackY(1500f, true, Float.NaN), 0.01f)
+    }
 }

@@ -6,7 +6,10 @@ import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.widget.ImageView
 import com.os4.musiccover.Gen
+import com.os4.musiccover.Settings
 import com.os4.musiccover.Xp
+import com.os4.musiccover.material.HyperLightSfgBridge
+import com.os4.musiccover.material.HyperLightSoftGlassClient
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -129,6 +132,19 @@ internal object IslandMaterial {
             runCatching { Xp.hookAll("sysui.mini.row_clear", cls, "clear") { chain -> recordRow(chain, cls, clear = true) } }
         }
     }
+
+    fun invalidateStateCache() {
+        stateAt = 0L
+        stateCached = null
+    }
+
+    internal fun isLightWallpaper(): Boolean = runCatching {
+        val owner = interactor?.get() ?: return false
+        val lazy = viewStateLazy?.get(owner) ?: return false
+        val flow = method(lazy, "getValue").invoke(lazy) ?: return false
+        val vs = method(flow, "getValue").invoke(flow) ?: return false
+        stateField(vs, "isLightWallPaper") as? Boolean ?: false
+    }.getOrDefault(false)
 
     private fun method(o: Any, name: String): Method = getValue.getOrPut(o.javaClass) {
         var c: Class<*>? = o.javaClass
@@ -426,10 +442,23 @@ internal object IslandMaterial {
         val isKeyguardBlur = s?.typeName == "BLUR_ROW_ON_KEYGUARD" ||
             key.startsWith("NotificationRowBlurOnKeyguardEffect")
         val prefix = if (isKeyguardBlur) "notification_element_blend_keyguard" else "notification_element_blend_shade"
-        val c1 = res.getColor(resId("color", "${prefix}_color_1"), fixCtx.theme)
+        val rawC1 = res.getColor(resId("color", "${prefix}_color_1"), fixCtx.theme)
         val m1 = res.getInteger(resId("integer", "${prefix}_mode_1"))
-        val c2 = res.getColor(resId("color", "${prefix}_color_2"), fixCtx.theme)
+        val rawC2 = res.getColor(resId("color", "${prefix}_color_2"), fixCtx.theme)
         val m2 = res.getInteger(resId("integer", "${prefix}_mode_2"))
+
+        val useSfgApi = isGlass && HyperLightSfgBridge.isApiMaterialActive()
+        if (useSfgApi) {
+            HyperLightSfgBridge.markManaged(view)
+        } else {
+            HyperLightSfgBridge.clearManaged(view)
+        }
+        val c1 = if (useSfgApi) {
+            HyperLightSfgBridge.tuneBlendColor(rawC1, HyperLightSoftGlassClient.Tint.NOTIFICATION)
+        } else rawC1
+        val c2 = if (useSfgApi) {
+            HyperLightSfgBridge.tuneBlendColor(rawC2, HyperLightSoftGlassClient.Tint.NOTIFICATION)
+        } else rawC2
 
         miGlassCls.getDeclaredMethod("setMiViewMaterialTypeCompat", Int::class.javaPrimitiveType, View::class.java)
             .apply { isAccessible = true }.invoke(null, 0, view)
@@ -441,12 +470,32 @@ internal object IslandMaterial {
         if (isGlass) {
             val arrayName = when {
                 s?.typeName == "GLASS_ROW_FULL_AOD" -> "notification_glass_params_full_aod"
-                shadeGlass || s?.typeName == "GLASS" || key.startsWith("NotificationRowGlassEffect/") ->
+                shadeGlass || s?.typeName == "GLASS" ||
+                    key.startsWith("NotificationRowGlassEffect/") ->
                     "notification_glass_params_normal"
                 else -> "notification_glass_params_on_keyguard"
             }
             val rawParams = res.getStringArray(resId("array", arrayName))
-            val params = FloatArray(rawParams.size) { rawParams[it].toFloat() }
+            val baseParams = FloatArray(rawParams.size) { rawParams[it].toFloat() }
+            val params = if (useSfgApi) {
+                val scene = when {
+                    s?.typeName == "GLASS_ROW_FULL_AOD" -> HyperLightSoftGlassClient.Scene.AOD
+                    shadeGlass || s?.typeName == "GLASS" ||
+                        key.startsWith("NotificationRowGlassEffect/") ->
+                        HyperLightSoftGlassClient.Scene.NOTIFICATION
+                    else -> HyperLightSoftGlassClient.Scene.LOCKSCREEN
+                }
+                HyperLightSfgBridge.tuneGlassParams(
+                    baseParams,
+                    scene,
+                    HyperLightSoftGlassClient.Tint.NOTIFICATION,
+                    MiniPlayerRuntime.aodDimFraction,
+                    isLightWallpaper(),
+                    true,
+                )
+            } else {
+                baseParams
+            }
             miGlassCls.getDeclaredMethod("setMiGlassCompat", View::class.java, FloatArray::class.java)
                 .apply { isAccessible = true }.invoke(null, view, params)
             miGlassCls.getDeclaredMethod("setMiViewMaterialTypeCompat", Int::class.javaPrimitiveType, View::class.java)
@@ -454,7 +503,7 @@ internal object IslandMaterial {
         }
         applySdf(view, classLoader, isGlass)
         dressedAs[view] = key
-        return "direct:$key"
+        return (if (useSfgApi) "sfg:" else "direct:") + key
     }
 
     private fun applySdf(view: View, classLoader: ClassLoader, isGlass: Boolean) {

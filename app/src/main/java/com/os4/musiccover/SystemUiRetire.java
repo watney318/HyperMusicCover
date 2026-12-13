@@ -130,6 +130,8 @@ public final class SystemUiRetire {
      * retirement cannot refuse once it has committed.
      */
     private static void retireAll(List<String> warnings) {
+        group(warnings, "lock shade", com.os4.musiccover.shade.LockShadeController::retire);
+        group(warnings, "hyperlight sfg", com.os4.musiccover.material.HyperLightSfgBridge::retire);
         group(warnings, "hyperlight compat", HyperLightCompat::retire);
         group(warnings, "lyrics", SystemUiRetire::retireLyrics);
         group(warnings, "cover", SystemUiRetire::retireCover);

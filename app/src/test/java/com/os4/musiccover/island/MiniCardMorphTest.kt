@@ -2,6 +2,7 @@ package com.os4.musiccover.island
 
 import com.os4.musiccover.cover.CoverMorphMotion
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,5 +67,74 @@ class MiniCardMorphTest {
             if (MiniCardMorph.pairedOut(p) < 1f) assertEquals(1f, MiniCardMorph.pieceMix(p), 0f)
             p += 0.01f
         }
+    }
+
+    @Test fun builtInLockShadeKeepsSettleDyAndNeverPullsCardBelowStackTarget() {
+        assertFalse(StackHost.zeroesSettleDyForCompat(compatActive = false, builtInActive = false))
+        assertTrue(StackHost.zeroesSettleDyForCompat(compatActive = true, builtInActive = false))
+        assertFalse(StackHost.zeroesSettleDyForCompat(compatActive = true, builtInActive = true))
+
+        assertEquals(1500f, StackHost.clampBottomFloor(1200f, 300f, null), 0f)
+        assertEquals(1400f, StackHost.clampBottomFloor(1200f, 300f, 1400f), 0f)
+        assertEquals(1200f, StackHost.clampBottomFloor(1200f, 300f, 0f), 0f)
+    }
+
+    @Test fun builtInSettleDyDisablesTopAnchoredShiftAndClampsBottomAnchoredFallback() {
+        assertFalse(StackHost.shouldApplyBottomUpShift(builtInActive = true, topAnchored = true))
+        assertTrue(StackHost.shouldApplyBottomUpShift(builtInActive = true, topAnchored = false))
+        assertTrue(StackHost.shouldApplyBottomUpShift(builtInActive = false, topAnchored = true))
+        assertTrue(StackHost.shouldApplyBottomUpShift(builtInActive = false, topAnchored = false))
+
+        // Unlearned bottomLine in bottom-anchored built-in LockShade uses fallbackBottomLine.
+        val floor = StackHost.resolveSettleFloor(
+            builtInActive = true,
+            topAnchored = false,
+            learnedBottomLine = Float.NaN,
+            fallbackBottomLine = 2200f,
+            shift = 900f,
+            cardHeight = 500f,
+            cardTop = 0,
+        )
+        assertEquals(1700f, floor ?: -1f, 0f)
+        assertEquals(1700f, StackHost.clampBottomFloor(1500f, 900f, floor), 0f)
+
+        // Zero shift or external real lockscreen with unlearned bottom line leaves floor null.
+        assertEquals(
+            null,
+            StackHost.resolveSettleFloor(
+                builtInActive = true,
+                topAnchored = false,
+                learnedBottomLine = Float.NaN,
+                fallbackBottomLine = 2200f,
+                shift = 0f,
+                cardHeight = 500f,
+                cardTop = 0,
+            ),
+        )
+        assertEquals(
+            null,
+            StackHost.resolveSettleFloor(
+                builtInActive = false,
+                topAnchored = false,
+                learnedBottomLine = Float.NaN,
+                fallbackBottomLine = 2200f,
+                shift = 900f,
+                cardHeight = 500f,
+                cardTop = 0,
+            ),
+        )
+        // Top-anchored built-in mode never computes a bottom floor.
+        assertEquals(
+            null,
+            StackHost.resolveSettleFloor(
+                builtInActive = true,
+                topAnchored = true,
+                learnedBottomLine = 2000f,
+                fallbackBottomLine = 2200f,
+                shift = 900f,
+                cardHeight = 500f,
+                cardTop = 0,
+            ),
+        )
     }
 }

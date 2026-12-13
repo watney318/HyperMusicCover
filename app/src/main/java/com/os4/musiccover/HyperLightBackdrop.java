@@ -237,7 +237,9 @@ final class HyperLightBackdrop {
 
     static void syncHostAlpha() {
         CompatCoverView v = sView;
-        if (v == null) return;
+        if (v == null || (sMode == Mode.IDLE && sCoverAlpha <= EPS && v.getVisibility() != View.VISIBLE)) {
+            return;
+        }
         if (sUsingFallbackWindow) {
             HostMatch hl = findHyperLightHost();
             if (hl != null) {
@@ -531,11 +533,39 @@ final class HyperLightBackdrop {
             }
         }
         if (v.getParent() != hl.container) {
-            hl.container.addView(v, new ViewGroup.LayoutParams(
+            int insertIdx = -1;
+            if (HyperLightCompat.isBuiltInActive()
+                    && hl.origIv != null
+                    && hl.origIv.getParent() == hl.container) {
+                int origIdx = hl.container.indexOfChild(hl.origIv);
+                if (origIdx >= 0) {
+                    insertIdx = Math.min(origIdx + 1, hl.container.getChildCount());
+                }
+            }
+            hl.container.addView(v, insertIdx, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
             Gen.ownView(hl.container, v);
             Xp.log(TAG + "mounted in " + HL_BACKDROP_TITLE);
+        } else if (HyperLightCompat.isBuiltInActive()
+                && hl.origIv != null
+                && hl.origIv.getParent() == hl.container) {
+            int origIdx = hl.container.indexOfChild(hl.origIv);
+            int curIdx = hl.container.indexOfChild(v);
+            int wantIdx = origIdx >= 0 ? origIdx + 1 : -1;
+            if (wantIdx >= 0 && curIdx != wantIdx && curIdx != wantIdx - 1) {
+                try {
+                    hl.container.removeView(v);
+                    int clampedIdx = Math.min(
+                            Math.max(0, hl.container.indexOfChild(hl.origIv) + 1),
+                            hl.container.getChildCount());
+                    hl.container.addView(v, clampedIdx, new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                    Gen.ownView(hl.container, v);
+                } catch (Throwable ignored) {
+                }
+            }
         } else if (hl.container.getChildCount() > 0
                 && hl.container.getChildAt(hl.container.getChildCount() - 1) != v) {
             v.bringToFront();
@@ -640,6 +670,13 @@ final class HyperLightBackdrop {
     }
 
     private static HostMatch findHyperLightHost() {
+        if (HyperLightCompat.isBuiltInActive()) {
+            View[] slot = com.os4.musiccover.shade.LockShadeController.builtInCoverSlot();
+            if (slot != null && slot.length >= 2 && slot[0] instanceof ViewGroup) {
+                return new HostMatch((ViewGroup) slot[0],
+                        slot[1] instanceof ImageView ? (ImageView) slot[1] : null);
+            }
+        }
         Object viewsObj = readWindowManagerViews();
         if (viewsObj == null) return null;
         if (viewsObj instanceof List) {
@@ -700,6 +737,9 @@ final class HyperLightBackdrop {
     }
 
     static float readHostAlpha() {
+        if (HyperLightCompat.isBuiltInActive()) {
+            return clamp01(HyperLightCompat.backdropAlpha());
+        }
         if (!sUsingFallbackWindow) {
             ImageView orig = currentOrigIv();
             if (orig != null && orig.getDrawable() != null) {

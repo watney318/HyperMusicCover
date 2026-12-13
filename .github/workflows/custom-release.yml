@@ -4,7 +4,7 @@ on:
   push:
     tags:
       - 'v*-watney'
-      - 'v*-watney.*'
+      - 'v*-watney*'
   workflow_dispatch:
     inputs:
       tag:
@@ -47,8 +47,8 @@ jobs:
               tag="v${vname:-0.9.62}${vsuf:--watney}"
             fi
           fi
-          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-watney(\.([0-9]+))?)?$ ]]; then
-            echo "Invalid tag format: $tag (expected vX.Y.Z-watney or vX.Y.Z-watney.N)" >&2
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-watney(\.?([0-9]+))?)?$ ]]; then
+            echo "Invalid tag format: $tag (expected vX.Y.Z-watney, vX.Y.Z-watneyN, or vX.Y.Z-watney.N)" >&2
             exit 1
           fi
           major="${BASH_REMATCH[1]}"

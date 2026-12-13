@@ -50,7 +50,7 @@ public final class LockHold {
     private static Owner sExitOwner;
 
     /** Some owner has the lock screen: the clock stays small across sleeps, wakes and screen-ons. */
-    static boolean clockHeld() {
+    public static boolean clockHeld() {
         return !sOwners.isEmpty();
     }
 
@@ -91,7 +91,7 @@ public final class LockHold {
     }
 
     /** Whether the cut-out may come back: no owner is keeping it hidden. */
-    static boolean depthFree() {
+    public static boolean depthFree() {
         return sOwners.isEmpty();
     }
 

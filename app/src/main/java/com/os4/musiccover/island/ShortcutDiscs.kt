@@ -93,6 +93,27 @@ internal class ShortcutDiscs(
     }
 
     /**
+     * Lowest visual bottom edge (screen px) of any visible shortcut disc circle, or null when no
+     * disc is showing. Uses the circle diameter around each button's screen centre rather than
+     * the larger swell frame so the bottom strip sits flush below the visible circle.
+     */
+    fun visualBottomOnScreen(): Float? {
+        val half = discDiameter() / 2f
+        if (half <= 0f) return null
+        val loc = IntArray(2)
+        var bottom = Float.NEGATIVE_INFINITY
+        for (side in 0..1) {
+            if (discs[side]?.visibility != View.VISIBLE) continue
+            val icon = button(side)
+            if (!icon.isShown || icon.height <= 0) continue
+            icon.getLocationOnScreen(loc)
+            val b = loc[1] + icon.height / 2f + half
+            if (b > bottom) bottom = b
+        }
+        return if (bottom.isFinite()) bottom else null
+    }
+
+    /**
      * Each disc on its button as the button is drawn - its centre, zoom and fade through
      * everything the OEM animates it with (the swipe away, the doze) - then flattened or swollen
      * by the squeeze. The button takes the same squeeze on top of its own motion through its

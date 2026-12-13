@@ -276,6 +276,9 @@ final class SettingsPrefs {
         if (e == Settings.LYRIC_APPEARANCE) {
             return Settings.lyricAppearance(p.getString(s.key, s.defString));
         }
+        if (e == Settings.LOCK_SHADE_CONFIG) {
+            return Settings.lockShadeConfig(p.getString(s.key, s.defString));
+        }
         if (e instanceof Settings.Bool) {
             return ((Settings.Bool) e).change(p.getBoolean(s.key, s.defBool));
         }

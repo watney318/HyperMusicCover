@@ -149,9 +149,9 @@ internal class CardExchange(
      */
     private fun busyForExchange(): Boolean = exchange != null || rowState.morph != null || flightState.noteMorphKey != null || flightState.flight != null || motions.grouping
 
-    /** [up] - the pill's island or the small one - goes out in place of the one out now. */
+    /** [up] - the pill's island or the small one - goes out in place of the Tier-1 island out now. */
     fun startExchange(up: String, toCover: Boolean = false): Boolean { android.os.Trace.beginSection("MC startExchange"); try {
-        val down = rowState.expandedKey()
+        val down = rowState.expandedTier1Key()
         val busy = busyForExchange()
         if (down == null || down == up || busy) {
             MiniPlayerRuntime.noteTouch("exchange refused: out=${down?.takeLast(6)} busy=$busy")
@@ -648,6 +648,12 @@ internal class CardExchange(
             if (!spreadMotion.openSingleApp("tap during a switch")) spreadMotion.openSpread("tap during a switch")
             return
         }
+        // Only Tier-1 islands participate in the mutual-replacement exchange; Tier-2 islands
+        // coexist below Tier-1 and wait until the Tier-1 switch finishes.
+        if (!LockIslands.isTier1(key)) {
+            MiniPlayerRuntime.noteTouch("exchange tap: tier2 ${key.takeLast(6)} waits")
+            return
+        }
         rowHost.trace("switch tap ${key.takeLast(6)} small=$small")
         val wasOut = x.movers[key]?.morph != null
         requestUp(x, key, fromPill = !small, cover = key == MUSIC_ISLAND)
@@ -676,7 +682,7 @@ internal class CardExchange(
         // 2026-09-26). Taken into a switch as it is, it turns home while the music goes up, as
         // the super island does it: the next version waited for it to land and only then opened
         // the cover, one after the other.
-        val moving = flightState.noteMorphKey?.takeIf { it != MUSIC_ISLAND }
+        val moving = flightState.noteMorphKey?.takeIf { it != MUSIC_ISLAND && LockIslands.isTier1(it) }
         when {
             moving != null && rowState.morph != null -> {
                 val m = rowState.morph!!
@@ -696,7 +702,7 @@ internal class CardExchange(
                 noteMorphMotion.abandonNoteMorph(moving)
                 MiniPlayerRuntime.noteTouch("cover: ${moving.takeLast(6)} not opened")
             }
-            rowState.expandedKey()?.let { it != MUSIC_ISLAND } == true -> startExchange(MUSIC_ISLAND, toCover = true)
+            rowState.expandedTier1Key()?.let { it != MUSIC_ISLAND } == true -> startExchange(MUSIC_ISLAND, toCover = true)
         }
         Main.miniPlayerEnterCover()
     }

@@ -198,6 +198,13 @@ public final class CountdownScene implements ImmersiveScene {
     }
 
     @Override
+    public void setShadeTransform(
+            boolean active, float tx, float ty, float alpha, float backdropAlpha) {
+        if (mView != null) mView.setShadeTransform(active, tx, ty, alpha);
+        if (mGround != null) mGround.setShadeTransform(tx, ty, backdropAlpha);
+    }
+
+    @Override
     public void release() {
         // Every release, the dry run's included: a teardown can drop the ground's completion
         // post (refused while quiescing, or cleared by the sweep), and the gate would then stay
@@ -507,7 +514,7 @@ public final class CountdownScene implements ImmersiveScene {
         void setFade(float alpha) {
             float last = mLastFade;
             mLastFade = alpha;
-            setAlpha(alpha);
+            applyEffectiveAlpha();
             if (alpha <= 0f) {
                 // Out of sight: where the next appearance grows from.
                 stopScale();
@@ -546,8 +553,27 @@ public final class CountdownScene implements ImmersiveScene {
         private static final float SCALE_BOUNCE = 0.2f;
 
         private float mLastFade = 1f;
+        private boolean mShadeActive;
+        private float mShadeTx;
+        private float mShadeTy;
+        private float mShadeAlpha = 1f;
         private float mScaleTo = 1f;
         private android.animation.ValueAnimator mScaleAnim;
+
+        void setShadeTransform(boolean active, float tx, float ty, float alpha) {
+            mShadeActive = active;
+            mShadeTx = active ? tx : 0f;
+            mShadeTy = active ? ty : 0f;
+            mShadeAlpha = active ? alpha : 1f;
+            if (getTranslationX() != mShadeTx) setTranslationX(mShadeTx);
+            if (getTranslationY() != mShadeTy) setTranslationY(mShadeTy);
+            applyEffectiveAlpha();
+        }
+
+        private void applyEffectiveAlpha() {
+            float a = mLastFade * mShadeAlpha;
+            if (getAlpha() != a) setAlpha(a);
+        }
 
         private void setScale(float s) {
             setPivotX(getWidth() / 2f);
@@ -655,7 +681,9 @@ public final class CountdownScene implements ImmersiveScene {
             float gap = GAP_DP * mDp;
             View frame = getParent() instanceof View ? (View) getParent() : this;
             frame.getLocationOnScreen(mAt);
-            float origin = mAt[1] + (frame == this ? 0f : getTop());
+            // Offset origin by LockShade's vertical translation so clock/rows screen coordinates
+            // resolve into this view's un-translated local space (preventing double translation).
+            float origin = mAt[1] + (frame == this ? 0f : getTop()) + mShadeTy;
             float top = cy0 - rMax;
             float bottom = cy0 + rMax;
             try {
@@ -691,6 +719,13 @@ public final class CountdownScene implements ImmersiveScene {
             }
             // The doze lays the stack out its own way; the disc keeps the lit screen's place.
             if (mDozing && !mSnap && !Float.isNaN(mCy)) return;
+            // While LockShade is dragging/settling or switching horizontally, CountdownView itself
+            // already carries (mShadeTx, mShadeTy) 1:1 with the shade UI; skip re-measuring here
+            // so whole-page motion never triggers mEasing lag or radius clamping.
+            if (mShadeActive && (Math.abs(mShadeTy) > 0.5f || Math.abs(mShadeTx) > 0.5f)
+                    && !mSnap && !Float.isNaN(mCy)) {
+                return;
+            }
             float[] p = placeFor(w, h);
             mCx = w / 2f;
             if (mSnap || Float.isNaN(mCy)) {
@@ -965,6 +1000,7 @@ public final class CountdownScene implements ImmersiveScene {
 
         private android.graphics.Bitmap mBitmap;
         private float mFade = 1f;
+        private float mShadeBackdropAlpha = 1f;
         private final android.view.SurfaceControl.Transaction mTx =
                 new android.view.SurfaceControl.Transaction();
         private final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
@@ -984,14 +1020,24 @@ public final class CountdownScene implements ImmersiveScene {
         public void setFade(float alpha) {
             if (mFade == alpha) return;
             mFade = alpha;
-            setAlpha(alpha);
             applyFade();
         }
 
+        public void setShadeTransform(float tx, float ty, float backdropAlpha) {
+            if (getTranslationX() != tx) setTranslationX(tx);
+            if (getTranslationY() != ty) setTranslationY(ty);
+            if (mShadeBackdropAlpha != backdropAlpha) {
+                mShadeBackdropAlpha = backdropAlpha;
+                applyFade();
+            }
+        }
+
         private void applyFade() {
+            float a = mFade * mShadeBackdropAlpha;
+            if (getAlpha() != a) setAlpha(a);
             try {
                 android.view.SurfaceControl sc = getSurfaceControl();
-                if (sc != null && sc.isValid()) mTx.setAlpha(sc, mFade).apply();
+                if (sc != null && sc.isValid()) mTx.setAlpha(sc, a).apply();
             } catch (Throwable t) {
                 Xp.log(TAG + "ground fade not applied: " + t);
             }

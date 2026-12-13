@@ -92,4 +92,40 @@ class MiniPlayerGeometryTest {
         assertEquals(2317f, ultraLow[3], 1e-4f)
     }
 
+    @Test fun bottomEdgeStripReserveUsesAtLeastThirtySixDpOrInsetPlusTwelveDp() {
+        assertEquals(108f, MiniPlayerGeometry.bottomEdgeStripReservePx(0, 3f), 1e-4f)
+        assertEquals(108f, MiniPlayerGeometry.bottomEdgeStripReservePx(72, 3f), 1e-4f)
+        assertEquals(126f, MiniPlayerGeometry.bottomEdgeStripReservePx(90, 3f), 1e-4f)
+    }
+
+    @Test fun bottomEdgeStripNeverCutsIntoIslandVisualBottom() {
+        val density = 3f
+        // Blank space below island is 100px (< 108px desired reserve): flush with visual bottom (2300).
+        val flush = MiniPlayerGeometry.bottomEdgeStripTopOnScreen(
+            visualBottomOnScreen = 2300f,
+            hostBottomOnScreen = 2400f,
+            navBottomInsetPx = 72,
+            density = density,
+        )
+        assertEquals(2300f, flush, 1e-4f)
+
+        // Lifted island with plenty of space below: capped at desired reserve (2400 - 108 = 2292).
+        val lifted = MiniPlayerGeometry.bottomEdgeStripTopOnScreen(
+            visualBottomOnScreen = 1950f,
+            hostBottomOnScreen = 2400f,
+            navBottomInsetPx = 72,
+            density = density,
+        )
+        assertEquals(2292f, lifted, 1e-4f)
+
+        // Island reaches screen bottom: no strip at all, never cuts into island.
+        val noRoom = MiniPlayerGeometry.bottomEdgeStripTopOnScreen(
+            visualBottomOnScreen = 2400f,
+            hostBottomOnScreen = 2400f,
+            navBottomInsetPx = 72,
+            density = density,
+        )
+        assertTrue(noRoom.isInfinite())
+    }
+
 }

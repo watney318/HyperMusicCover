@@ -687,6 +687,35 @@ object MiniPlayerRuntime {
         }
     }
 
+    /** Forces islands and discs to re-read container SDFT and HyperLight material on LockShade changes. */
+    @JvmStatic fun onBuiltInShadeMaterialChanged() {
+        IslandMaterial.invalidateStateCache()
+        bumpGeneration(BUMP_SHADE)
+        refreshSoon()
+    }
+
+    /** Re-dresses islands and discs live when HyperLight SFG API mode or slider snapshot changes. */
+    @JvmStatic fun onSfgMaterialChanged() {
+        val apiActive = com.os4.musiccover.material.HyperLightSfgBridge.isApiMaterialActive()
+        if (!apiActive) {
+            for (view in dressedViews.toList()) {
+                com.os4.musiccover.material.HyperLightSfgBridge.clearManaged(view)
+                (view.parent as? View)?.let {
+                    com.os4.musiccover.material.HyperLightSfgBridge.clearManaged(it)
+                }
+            }
+        }
+        IslandMaterial.invalidateStateCache()
+        bumpGeneration(BUMP_SHADE)
+        refreshSoon()
+        val dim = aodDimArgs
+        if (dim != null) {
+            for (view in dressedViews.toList()) {
+                dimView(view, dim)
+            }
+        }
+    }
+
     /**
      * The pill's material key: the islands' material key (IslandMaterial), then the generation
      * after a '#'. The pill builds a new layer only when the part before the '#' changes
@@ -787,6 +816,7 @@ object MiniPlayerRuntime {
     private var blurOpenedMethod: Method? = null
     private val aodDimHandler by lazy { Gen.handler() }
     private val aodDimSettle = Runnable { settleAodDim() }
+    private val aodGlassScratch = FloatArray(com.os4.musiccover.material.HyperLightSoftGlassClient.GLASS_PARAMS_SIZE)
 
     private fun installAodDim(classLoader: ClassLoader) {
         val controller = Xp.findClass(
@@ -897,10 +927,32 @@ object MiniPlayerRuntime {
         runCatching {
             if (blurOpened) {
                 // The OEM's own frame, as its rows take it: the islands wear a row's material.
-                val colours = IntArray(6) { args[4 + it] as Int }
-                blendMethod?.invoke(null, ctx, view, false, colours, false)
+                val rawColours = IntArray(6) { args[4 + it] as Int }
                 val params = args[10] as? FloatArray
-                if (args[12] == true && params != null) glassMethod?.invoke(null, view, params)
+                val useSfg = args[12] == true && params != null &&
+                    com.os4.musiccover.material.HyperLightSfgBridge.isApiMaterialActive()
+                if (useSfg) {
+                    com.os4.musiccover.material.HyperLightSfgBridge.markManaged(view)
+                    val tunedColours = com.os4.musiccover.material.HyperLightSfgBridge.tuneInterleavedBlends(
+                        rawColours,
+                        com.os4.musiccover.material.HyperLightSoftGlassClient.Tint.NOTIFICATION,
+                    )
+                    blendMethod?.invoke(null, ctx, view, false, tunedColours, false)
+                    com.os4.musiccover.material.HyperLightSfgBridge.tuneInto(
+                        params,
+                        aodGlassScratch,
+                        com.os4.musiccover.material.HyperLightSoftGlassClient.Scene.LOCKSCREEN,
+                        com.os4.musiccover.material.HyperLightSoftGlassClient.Tint.NOTIFICATION,
+                        aodDimFraction,
+                        IslandMaterial.isLightWallpaper(),
+                        true,
+                    )
+                    glassMethod?.invoke(null, view, aodGlassScratch)
+                } else {
+                    com.os4.musiccover.material.HyperLightSfgBridge.clearManaged(view)
+                    blendMethod?.invoke(null, ctx, view, false, rawColours, false)
+                    if (args[12] == true && params != null) glassMethod?.invoke(null, view, params)
+                }
             } else {
                 val id = ctx.resources.getIdentifier("notification_media_fullaod_item_bg", "drawable",
                     "com.android.systemui")
@@ -1383,16 +1435,9 @@ object MiniPlayerRuntime {
             MotionEvent.ACTION_MOVE -> {
                 if (!routedMorph && !routedIsland && !routedStack && !routedNote && !routedSpread &&
                     -dy > DRAG_THRESHOLD_DP * d) {
-                    // Pulled far enough up to mean it: the music - the pill, or the small island -
-                    // starts turning into the card under the finger, the nudge handed over as it is.
-                    val stacked = routedOwner ?: live().firstOrNull { it.pill() === target }
-                    if (stacked?.beginStackSpread(routedY) == true) {
-                        routedSpread = true
-                        routedOwner = stacked
-                        target.clearNudge()
-                        stacked.springSmallNudgeBack(0f, 0f)
-                        noteTouch("pull up: stacked row to cards")
-                    } else {
+                    // Swiping up expands only the single targeted island (stacked or row style),
+                    // never spreading all stacked islands or unfolding collapsed ordinary
+                    // notifications; dragging an already-expanded card upward unfolds those.
                     val owner = live().firstOrNull { it.canDrag(fromNative = false, small = routedSmall) }
                     if (owner != null && beginDrag(fromNative = false, ev, startY = routedY, small = routedSmall)) {
                         routedMorph = true
@@ -1411,7 +1456,6 @@ object MiniPlayerRuntime {
                             noteTouch("pull up: nothing (small=$routedSmall key=${key != null} " +
                                 "busy=${o?.noteBusy()})")
                         }
-                    }
                     }
                 }
                 if (routedMorph) dragMove(ev, nx)
@@ -1511,6 +1555,87 @@ object MiniPlayerRuntime {
         pressed?.get()?.press(pressedSide, false)
         pressed = null
     }
+
+    /** Matches the real lockscreen's shortcut button hitboxes (icon or shortcut_view_*_layout). */
+    @JvmStatic fun isPointInShortcut(x: Float, y: Float): Boolean =
+        live().any { it.discAt(x, y) != null }
+
+    /**
+     * True when a super island is visibly showing and `(x, y)` lies in the full-width bottom-edge
+     * blank strip beneath its visual bottom (reserved for swipe-up-to-unlock / dismiss).
+     */
+    @JvmStatic fun isInBottomEdgeStrip(x: Float, y: Float): Boolean =
+        live().any { it.isInBottomEdgeStrip(x, y) }
+
+    private fun isKnownShortcutView(view: View): Boolean =
+        live().any { it.ownsShortcutView(view) }
+
+    private val hookedShortcutClasses = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * Hooks non-framework shortcut view classes (and their OEM OnTouchListeners) once so that
+     * touches starting in the bottom-edge blank strip below a visible super island on the real
+     * lockscreen are declined by the shortcut buttons and fall through to swipe-up-to-unlock.
+     */
+    internal fun hookShortcutTouchIfNeeded(view: View?) {
+        var cur = view
+        var depth = 0
+        while (cur != null && depth < 3) {
+            val cls = cur.javaClass
+            val name = cls.name
+            if (!name.startsWith("android.") && !name.startsWith("androidx.") &&
+                hookedShortcutClasses.putIfAbsent(name, true) == null) {
+                for (method in arrayOf("dispatchTouchEvent", "onTouchEvent")) {
+                    runCatching {
+                        Xp.hookAll("sysui.mini.shortcut_strip.$name.$method", cls, method) { chain ->
+                            val target = chain.thisObject as? View
+                            val ev = chain.args.firstOrNull() as? MotionEvent
+                            if (target != null && ev != null &&
+                                ev.actionMasked == MotionEvent.ACTION_DOWN &&
+                                Main.onKeyguardNow() &&
+                                !com.os4.musiccover.HyperLightCompat.isBuiltInActive() &&
+                                isKnownShortcutView(target) &&
+                                isInBottomEdgeStrip(ev.rawX, ev.rawY)) {
+                                false
+                            } else {
+                                chain.proceed()
+                            }
+                        }
+                    }
+                }
+            }
+            runCatching {
+                val info = Xp.getObjectField(cur, "mListenerInfo")
+                val listener = info?.let { Xp.getObjectField(it, "mOnTouchListener") }
+                if (listener != null) {
+                    val lCls = listener.javaClass
+                    val lName = lCls.name
+                    if (!lName.startsWith("android.") && !lName.startsWith("androidx.") &&
+                        hookedShortcutClasses.putIfAbsent(lName, true) == null) {
+                        Xp.hookAll("sysui.mini.shortcut_strip_listener.$lName", lCls, "onTouch") { chain ->
+                            val target = chain.args.getOrNull(0) as? View
+                            val ev = chain.args.getOrNull(1) as? MotionEvent
+                            if (target != null && ev != null &&
+                                ev.actionMasked == MotionEvent.ACTION_DOWN &&
+                                Main.onKeyguardNow() &&
+                                !com.os4.musiccover.HyperLightCompat.isBuiltInActive() &&
+                                isKnownShortcutView(target) &&
+                                isInBottomEdgeStrip(ev.rawX, ev.rawY)) {
+                                false
+                            } else {
+                                chain.proceed()
+                            }
+                        }
+                    }
+                }
+            }
+            cur = cur.parent as? View
+            depth++
+        }
+    }
+
+    /** Releases any held shortcut/island disc press animation when LockShade claims a gesture. */
+    @JvmStatic fun cancelPressed() = releasePress()
 
     /** The side a press is on: the pill, or a disc's index (0 the torch, 1 the camera). */
     internal const val PRESS_PILL = -1
@@ -1882,6 +2007,15 @@ object MiniPlayerRuntime {
     private fun live(): List<MiniPlayerController> =
         synchronized(controllers) { controllers.values.map { it.controller } }
 
+    /** Screen-space union bounds of visible super-island views, or false when no island is visible. */
+    @JvmStatic fun visibleIslandRectOnScreen(out: android.graphics.Rect): Boolean {
+        out.setEmpty()
+        for (c in live()) {
+            if (c.visibleIslandRectOnScreen(out)) return true
+        }
+        return false
+    }
+
     /** Where the music's island is drawn, for the lyrics to grow out of; null when it is not up. */
     @JvmStatic fun musicIslandCentreOnScreen(): FloatArray? =
         live().firstNotNullOfOrNull { it.musicIslandCentreOnScreen() }
@@ -1967,6 +2101,27 @@ object MiniPlayerRuntime {
         noteTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
         return true
     } finally { android.os.Trace.endSection() } }
+
+    /**
+     * Collapses the currently open Tier-1 immersive focus card (countdown, nav, transit) back into
+     * the bottom super island on a blank-page single tap, leaving any Tier-2 cards expanded.
+     */
+    @JvmStatic fun collapseTier1SceneByTap(): Boolean {
+        val key = LockIslands.openSceneKey() ?: return false
+        if (live().any { it.collapseRowByTap(key) }) return true
+        LockIslands.recapture(key)
+        return true
+    }
+
+    /** Returns the live on-screen top Y of the currently open Tier-1 scene's row, or NaN. */
+    @JvmStatic fun openTier1SceneRowTop(): Float {
+        val key = LockIslands.openSceneKey() ?: return Float.NaN
+        val row = rowOf(key) ?: return Float.NaN
+        if (!row.isShown || row.height <= 0) return Float.NaN
+        val loc = IntArray(2)
+        row.getLocationOnScreen(loc)
+        return loc[1].toFloat()
+    }
 
     /** A spread's visible progress (0 islands, 1 list) while one moves, else NaN: for the clock. */
     @JvmStatic fun spreadClockProgress(): Float =
@@ -2165,19 +2320,31 @@ object MiniPlayerRuntime {
                 false, classLoader)
             (view.parent as? View)?.let { container -> run {
                 val rawDefault = res.getDimensionPixelSize(id("dimen", "notification_container_blur_radius"))
+                val rawSmall = res.getDimensionPixelSize(id("dimen", "notification_glass_small_blur_max_radius"))
+                val rawBig = res.getDimensionPixelSize(id("dimen", "notification_glass_big_blur_max_radius"))
+                val useSfg = com.os4.musiccover.material.HyperLightSfgBridge.isApiMaterialActive()
+                if (useSfg) {
+                    com.os4.musiccover.material.HyperLightSfgBridge.markManaged(container)
+                } else {
+                    com.os4.musiccover.material.HyperLightSfgBridge.clearManaged(container)
+                }
+                val bgRadius = if (useSfg) {
+                    com.os4.musiccover.material.HyperLightSfgBridge.tuneBackgroundBlurRadius(rawDefault)
+                } else rawDefault
+                val glassRadii = if (useSfg) {
+                    com.os4.musiccover.material.HyperLightSfgBridge.tuneGlassBlurRadius(rawSmall, rawBig)
+                } else intArrayOf(rawSmall, rawBig)
                 // Blur mode 1, the notification container radius, and through the window.
                 util.getMethod("applyContainerViewBlur", Context::class.java, View::class.java,
                     Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType).invoke(null, ctx, container, rawDefault, 0, false)
+                    Boolean::class.javaPrimitiveType).invoke(null, ctx, container, bgRadius, 0, false)
                 View::class.java.getMethod("setMiGlassBlurRadius", Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType).invoke(container,
-                    res.getDimensionPixelSize(id("dimen", "notification_glass_small_blur_max_radius")),
-                    res.getDimensionPixelSize(id("dimen", "notification_glass_big_blur_max_radius")))
+                    Int::class.javaPrimitiveType).invoke(container, glassRadii[0], glassRadii[1])
                 runCatching {
                     Class.forName("miuix.core.util.MiuiBlurUtils", false, classLoader)
                         .getMethod("setMiBlurWinType", View::class.java).invoke(null, container)
                 }
-                if (notificationStyle) matchRowContainer(container, rawDefault)
+                if (notificationStyle) matchRowContainer(container, bgRadius)
             } }
             val worn = IslandMaterial.replay(view, classLoader)
             dressedViews.add(view)
@@ -2277,7 +2444,8 @@ private const val BUMP_KEY = 0
 private const val BUMP_RECIPE = 1
 private const val BUMP_AOD_ATTACH = 2
 private const val BUMP_AOD_ADOPT = 3
-private val BUMP_NAMES = arrayOf("key", "recipe", "aodAttach", "aodAdopt")
+private const val BUMP_SHADE = 4
+private val BUMP_NAMES = arrayOf("key", "recipe", "aodAttach", "aodAdopt", "shade")
 
 /** The full-screen AOD's colour run quiet this long: over, whether or not it said so. */
 private const val AOD_DIM_SETTLE_MS = 600L

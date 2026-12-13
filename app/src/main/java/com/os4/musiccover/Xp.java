@@ -45,6 +45,22 @@ public final class Xp {
         return api;
     }
 
+    /**
+     * Deoptimizes a hot host method so ART does not inline callers past our hooks (e.g., short
+     * Kotlin getters/handlers on the shade switch path). Safe to call even if unsupported.
+     */
+    public static boolean deoptimize(Executable exec) {
+        if (exec == null) return false;
+        XposedInterface api = sApi;
+        if (api == null) return false;
+        try {
+            return api.deoptimize(exec);
+        } catch (Throwable t) {
+            w("[MCXp] deoptimize failed for " + exec + ": " + t);
+            return false;
+        }
+    }
+
     // ---------------------------------------------------------------- logging
 
     /** LogLevel.NORMAL or VERBOSE, as the app last set it; followed live. */
@@ -185,8 +201,8 @@ public final class Xp {
      * threw there, and the caller logged it and carried on - with the one hook that replaces
      * the wallpaper texture not installed, so the cover did nothing at all on that phone.
      */
-    static List<XposedInterface.HookHandle> hookAllLambdas(String id, Class<?> cls, String name,
-                                                           XposedInterface.Hooker hooker) {
+    public static List<XposedInterface.HookHandle> hookAllLambdas(String id, Class<?> cls, String name,
+                                                                  XposedInterface.Hooker hooker) {
         List<XposedInterface.HookHandle> handles = new ArrayList<>();
         String mangled = name + "$";
         for (Method m : cls.getDeclaredMethods()) {
@@ -215,6 +231,11 @@ public final class Xp {
      */
     public static XposedInterface.HookHandle hook(String id, Executable target,
                                                   XposedInterface.Hooker hooker) {
+        return hook(id, target, XposedInterface.PRIORITY_DEFAULT, hooker);
+    }
+
+    public static XposedInterface.HookHandle hook(String id, Executable target, int priority,
+                                                  XposedInterface.Hooker hooker) {
         // The one behavioural edge of the ledger: once this generation is retired or inert,
         // every hooker it installed is a pass-through. Neither flag is set yet, so this is a
         // boolean today; it is what closes the window between retirement and adoption.
@@ -232,7 +253,10 @@ public final class Xp {
                 HotReload.keepOld(old);
             }
         }
-        XposedInterface.HookHandle h = api().hook(target).setId(id).intercept(guarded);
+        XposedInterface.HookHandle h = api().hook(target)
+                .setPriority(priority)
+                .setId(id)
+                .intercept(guarded);
         HotReload.onAdded(id, h);
         Gen.onHook(h);
         return h;
@@ -250,9 +274,16 @@ public final class Xp {
      */
     public static List<XposedInterface.HookHandle> hookAll(String id, Class<?> cls, String name,
                                                     XposedInterface.Hooker hooker) {
+        return hookAll(id, cls, name, XposedInterface.PRIORITY_DEFAULT, hooker);
+    }
+
+    public static List<XposedInterface.HookHandle> hookAll(String id, Class<?> cls, String name,
+                                                    int priority, XposedInterface.Hooker hooker) {
         List<XposedInterface.HookHandle> handles = new ArrayList<>();
         for (Method m : cls.getDeclaredMethods()) {
-            if (m.getName().equals(name)) handles.add(hook(id + "#" + signature(m), m, hooker));
+            if (m.getName().equals(name)) {
+                handles.add(hook(id + "#" + signature(m), m, priority, hooker));
+            }
         }
         if (handles.isEmpty()) {
             throw new IllegalArgumentException("no method " + cls.getName() + "." + name);

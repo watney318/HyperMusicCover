@@ -108,19 +108,18 @@ internal class NoteDragMotion(
         if (view.visibility != View.VISIBLE) return false
         if (fromSmall && key != rowState.smallKey) return false
         if (!fromSmall && rowState.selectedIsland != key) return false
-        // Another island out as its card: the pull opens this one in its stead, the two
-        // exchanged on their own spring (not under the finger, which only asked for it).
-        if (rowState.expandedKey()?.let { it != key } == true) {
+        // Swiping up on the music island always pulls out the plain media card only, never cover.
+        if (key == MUSIC_ISLAND) {
+            MiniPlayerRuntime.forgetRestoreScene()
+            com.os4.musiccover.Main.sTapSuppressed = true
+        }
+        // Only Tier 1 -> different Tier 1 replaces the expanded card; Tier 2 coexists without
+        // displacing Tier 1 or other Tier 2 cards.
+        val tier1Out = rowState.expandedTier1Key()
+        if (IslandTierPolicy.shouldExchangeOnExpand(key, LockIslands.isTier1(key), tier1Out)) {
             views.player?.springNudgeBack(0f, 0f)
             views.springSmallNudgeBack(0f, 0f)
-            // The music left the cover for the island out now (a page opened from it): pulled
-            // back up it goes into the cover, as a tap does. Exchanged as a plain card it came
-            // up over the wallpaper with the cover still held off (#63).
-            if (key == MUSIC_ISLAND && MiniPlayerRuntime.takeRestoreScene()) {
-                cardExchange.openCover()
-                return true
-            }
-            return cardExchange.startExchange(key)
+            return cardExchange.startExchange(key, toCover = false)
         }
         if (HyperLightCompat.active()) stackHost.scrollStackToTopForCompat()
         if (noteMorphMotion.prepareFlight(key) == null) return false
@@ -134,6 +133,7 @@ internal class NoteDragMotion(
         flightState.flightOut = false
         noteDrag = NoteDrag(key, startY, opening = true,
             MiniPlayerRuntime.dragThresholdPx(views.density()), MiniPlayerRuntime.dragNudgePx(views.density()))
+        if (!LockIslands.isTier1(key)) stackHost.beginPushUpHold(key)
         stackHost.letOut(key)
         flightState.rowWaitKey = key
         flightState.rowWaitSince = android.os.SystemClock.uptimeMillis()

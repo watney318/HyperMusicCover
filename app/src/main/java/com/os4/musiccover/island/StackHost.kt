@@ -39,6 +39,76 @@ internal class StackHost(
 
     // ---- a card landing where the stack is settling it
 
+    companion object {
+        /**
+         * External HyperLight drives a standalone window instead of OEM NSSL target states, so
+         * settleDy zeroes there; built-in LockShade hosts OEM NSSL directly and must resolve
+         * settleDy normally so expanded cards do not fly to top/translationY = 0.
+         */
+        @JvmStatic
+        internal fun zeroesSettleDyForCompat(compatActive: Boolean, builtInActive: Boolean): Boolean =
+            compatActive && !builtInActive
+
+        /** Clamps extra shift against [floor] without pulling a card above its own [stackTarget]. */
+        @JvmStatic
+        internal fun clampBottomFloor(stackTarget: Float, shift: Float, floor: Float?): Float =
+            if (floor != null) minOf(stackTarget + shift, maxOf(floor, stackTarget))
+            else stackTarget + shift
+
+        /**
+         * Built-in LockShade lays rows top-down when portrait no-sink or landscape dual-column is
+         * active; removing rows below the card must not add bottom-up shift there.
+         */
+        @JvmStatic
+        internal fun shouldApplyBottomUpShift(builtInActive: Boolean, topAnchored: Boolean): Boolean =
+            !(builtInActive && topAnchored)
+
+        /**
+         * Resolves the clamp floor for bottom-up shift during card morphs. When built-in LockShade
+         * starts a multi-island session before [learnedBottomLine] has been observed (after reset to
+         * NaN), fall back to [fallbackBottomLine] so an opening card never flies past the stack.
+         */
+        @JvmStatic
+        internal fun resolveSettleFloor(
+            builtInActive: Boolean,
+            topAnchored: Boolean,
+            learnedBottomLine: Float,
+            fallbackBottomLine: Float,
+            shift: Float,
+            cardHeight: Float,
+            cardTop: Int,
+        ): Float? {
+            if (shift <= 0f || (builtInActive && topAnchored)) return null
+            val bottomLine = when {
+                !learnedBottomLine.isNaN() -> learnedBottomLine
+                builtInActive && !fallbackBottomLine.isNaN() && fallbackBottomLine > 0f -> fallbackBottomLine
+                else -> return null
+            }
+            return bottomLine - cardHeight - cardTop
+        }
+
+        /**
+         * Resolves the safe top-scroll target before island expansion morphs:
+         * external HyperLight keeps legacy 0; built-in LockShade uses 0 for NUMBER (folded/hidden),
+         * so it must never force ownScrollY down to 0 and instead only clamps deep scrolls back to
+         * the visible STACK/LIST anchor.
+         */
+        @JvmStatic
+        internal fun compatScrollTopTarget(
+            curY: Int,
+            builtInActive: Boolean,
+            stackScroll: Int?,
+            listScroll: Int?,
+        ): Int? {
+            if (!builtInActive) {
+                return if (curY > 0) 0 else null
+            }
+            val restTop = maxOf(stackScroll ?: 0, listScroll ?: 0)
+            if (restTop <= 0) return null
+            return if (curY > restTop) restTop else null
+        }
+    }
+
     /**
      * How far down [native] is still to go, on screen: from where the stack has it this frame
      * to where it will have it once [leaving]'s row and the rows already on their way out are
@@ -49,9 +119,17 @@ internal class StackHost(
      * target (the view state it is animating each row to) is taken, not where it is mid-animation.
      */
     internal fun settleDy(native: View, leaving: Collection<String>): Float { return traced("MC settleDy") {
-        if (HyperLightCompat.active()) return@traced 0f
+        val builtIn = HyperLightCompat.isBuiltInActive()
+        if (zeroesSettleDyForCompat(HyperLightCompat.active(), builtIn)) return@traced 0f
+        if (bottomLineBuiltIn != null && bottomLineBuiltIn != builtIn) {
+            stackBottomLine = Float.NaN
+        }
+        bottomLineBuiltIn = builtIn
         val stack = notificationStack() ?: return 0f
         if (native.parent !== stack) return 0f
+        if (!targetStateReady(native)) return@traced 0f
+        val topAnchored = HyperLightCompat.isBuiltInTopAnchored()
+        val applyShift = shouldApplyBottomUpShift(builtIn, topAnchored)
         val gone = HashSet<View>()
         for (k in leaving) if (k != MUSIC_ISLAND) findRow(k)?.let { (row, top) -> if (row === top) gone += top }
         val kids = ArrayList<View>()
@@ -79,7 +157,7 @@ internal class StackHost(
         for (c in kids.sortedBy { top[it] }) {
             val t = top[c] ?: continue
             val bottom = t + stackTargetHeight(c)
-            if (c in gone && t > nativeTop && !above.isNaN()) shift += bottom - above
+            if (applyShift && c in gone && t > nativeTop && !above.isNaN()) shift += bottom - above
             if (c in gone && goneTrace != null) goneTrace.append(if (t > nativeTop) " v" else " ^").append(t.toInt())
                 .append('+').append((bottom - t).toInt()).append("/ty").append(c.translationY.toInt())
             above = bottom
@@ -93,9 +171,21 @@ internal class StackHost(
         // over the list's three rows on its way up, was sent 244px under its place and pulled back
         // up once they had gone (2026-09-26).
         // In the stack's translations, as stackTarget is: the line is laid-out top plus translation.
-        val floor = stackBottomLine.takeIf { shift > 0f && !it.isNaN() }
-            ?.let { it - stackTargetHeight(native) - native.top }
-        val target = if (floor != null) minOf(stackTarget + shift, floor) else stackTarget + shift
+        val fallbackBottomLine = if (builtIn && !topAnchored && stackBottomLine.isNaN()) {
+            fallbackBottomLineInStack(stack)
+        } else {
+            Float.NaN
+        }
+        val floor = resolveSettleFloor(
+            builtIn,
+            topAnchored,
+            stackBottomLine,
+            fallbackBottomLine,
+            shift,
+            stackTargetHeight(native),
+            native.top,
+        )
+        val target = clampBottomFloor(stackTarget, shift, floor)
         lastGone = gone.size
         lastStackTarget = stackTarget
         if (recordDiagnostic) {
@@ -116,6 +206,7 @@ internal class StackHost(
      */
     private var stackBottomLine = Float.NaN
     private var bottomLineAt = 0L
+    private var bottomLineBuiltIn: Boolean? = null
 
     private fun learnBottomLine(kids: List<View>, top: Map<View, Float>) {
         val now = android.os.SystemClock.uptimeMillis()
@@ -125,6 +216,19 @@ internal class StackHost(
         // Laid-out top plus translation, as settleDy's tops are.
         val bottom = kids.mapNotNull { c -> top[c]?.let { it + stackTargetHeight(c) } }.maxOrNull() ?: return
         stackBottomLine = bottom
+    }
+
+    private fun fallbackBottomLineInStack(stack: View): Float {
+        val stackBottom = (stack.height - stack.paddingBottom).toFloat()
+        if (stackBottom <= 0f) return Float.NaN
+        val kgScreenBottom = notificationBottomOnScreen()
+        if (kgScreenBottom != null && kgScreenBottom > 0f) {
+            val loc = IntArray(2)
+            stack.getLocationOnScreen(loc)
+            val kgInStack = kgScreenBottom - loc[1]
+            if (kgInStack > 0f) return minOf(stackBottom, kgInStack)
+        }
+        return stackBottom
     }
 
     /** The last settleDy's count of rows still on their way out. */
@@ -143,16 +247,49 @@ internal class StackHost(
      * stack's animator runs translationY to (ViewState.startYTranslationAnimation) - else where
      * it is. Asked by the AOSP names first, it read where the row was every frame (2026-09-25).
      */
+    private var targetRead = false
+    private val tmpLoc = IntArray(2)
+    private var getViewStateMethod: java.lang.reflect.Method? = null
+    private var mYTranslationField: java.lang.reflect.Field? = null
+    private var viewStateHeightField: java.lang.reflect.Field? = null
+    private var getInjectorMethod: java.lang.reflect.Method? = null
+    private var numStateAlphaField: java.lang.reflect.Field? = null
+    private var getActualHeightMethod: java.lang.reflect.Method? = null
+
+    private fun findFieldWalking(cls: Class<*>, name: String): java.lang.reflect.Field? {
+        var c: Class<*>? = cls
+        while (c != null && c != Any::class.java) {
+            try {
+                return c.getDeclaredField(name).apply { isAccessible = true }
+            } catch (_: NoSuchFieldException) {
+                c = c.superclass
+            }
+        }
+        return null
+    }
+
+    private fun readViewState(v: View): Any? {
+        val m = getViewStateMethod?.takeIf { it.declaringClass.isInstance(v) }
+            ?: runCatching { v.javaClass.getMethod("getViewState").apply { isAccessible = true } }.getOrNull()
+                ?.also { getViewStateMethod = it }
+        return m?.invoke(v)
+    }
+
+    /**
+     * The translation the stack is taking [v] to: its view state's mYTranslation, which the
+     * stack's animator runs translationY to (ViewState.startYTranslationAnimation) - else where
+     * it is. Asked by the AOSP names first, it read where the row was every frame (2026-09-25).
+     */
     fun stackTargetY(v: View): Float = runCatching {
-        val state = Xp.callMethod(v, "getViewState")!!
-        (Xp.getObjectField(state, "mYTranslation") as Number).toFloat().also { targetRead = true }
+        val state = readViewState(v)!!
+        val f = mYTranslationField?.takeIf { it.declaringClass.isInstance(state) }
+            ?: findFieldWalking(state.javaClass, "mYTranslation")
+                ?.also { mYTranslationField = it }!!
+        (f.get(state) as Number).toFloat().also { targetRead = true }
     }.getOrElse {
         targetRead = false
         v.translationY
     }
-
-    /** Whether the last stackTargetY read the stack's own target. */
-    private var targetRead = false
 
     private var contentTopAt = 0L
     private var contentTop = Float.NaN
@@ -188,7 +325,11 @@ internal class StackHost(
             var drawnTop = Float.POSITIVE_INFINITY
             var from: View? = null
             var skipped = 0
-            val stackY = IntArray(2).also(stack::getLocationOnScreen)[1]
+            stack.getLocationOnScreen(tmpLoc)
+            val rawStackY = tmpLoc[1].toFloat()
+            val builtIn = HyperLightCompat.isBuiltInActive()
+            val stackY = com.os4.musiccover.clock.ClockRoomPolicy.unshiftedStackY(
+                rawStackY, builtIn, if (builtIn) HyperLightCompat.rootTranslationY() else 0f)
             // Every child weighed, for `op mini`: name:target-on-screen/translation and why skipped.
             val recordDiagnostic = now - contentDiagnosticAt >= 100L
             val seen = if (recordDiagnostic) StringBuilder() else null
@@ -204,12 +345,12 @@ internal class StackHost(
             // pre-draw, and with no header to reuse transitionHeader() resolves the card's id and
             // walks the whole window - about a quarter of SystemUI's cycles opening and closing
             // the shade with no media session (simpleperf, #138).
-            val leaving = cardExchange.exchange?.movers?.values?.filter { it.headedHome }?.map { it.native }.orEmpty() +
-                listOfNotNull(if (retractingMusic) views.transitionHeader() else null)
+            val exMovers = cardExchange.exchange?.movers?.values
+            val retractHeader = if (retractingMusic) views.transitionHeader() else null
             // The row spreading out as the list or folding back: where its islands start from.
             val spreadRest = spreadMoving()?.let {
                 views.player?.takeIf { v -> v.isAttachedToWindow }
-                    ?.let { v -> (IntArray(2).also(v::getLocationOnScreen)[1] - stackY).toFloat() }
+                    ?.let { v -> v.getLocationOnScreen(tmpLoc); tmpLoc[1].toFloat() - rawStackY }
                     ?: stack.height.toFloat()
             }
             for (i in 0 until stack.childCount) {
@@ -233,7 +374,15 @@ internal class StackHost(
                     if (drawnAt < drawnTop) drawnTop = drawnAt
                     continue
                 }
-                val home = leaving.any { isInside(it, c) }
+                var home = retractHeader != null && isInside(retractHeader, c)
+                if (!home && exMovers != null) {
+                    for (m in exMovers) {
+                        if (m.headedHome && isInside(m.native, c)) {
+                            home = true
+                            break
+                        }
+                    }
+                }
                 if (seen != null) {
                     seen.append(' ').append(shortName(c)).append(':').append((stackY + t).toInt())
                         .append('/').append((stackY + c.top + c.translationY).toInt())
@@ -259,16 +408,16 @@ internal class StackHost(
                 if (home || c in hiddenRows && !coming || c.visibility != View.VISIBLE ||
                     c.alpha <= 0.01f && !coming || folded) { skipped++; continue }
                 if (t < top) { top = t; from = c }
-                val d = c.top + c.translationY
+                val d = c.top + c.translationY + pushHeldDyForView(c)
                 if (d < drawnTop) drawnTop = d
             }
-            contentDrawnTop = ClockRoomPolicy.contentTop(stackY.toFloat(), drawnTop)
+            contentDrawnTop = ClockRoomPolicy.contentTop(stackY, drawnTop)
             if (seen != null) {
                 contentDiagnosticAt = now
                 contentTopFrom = (from?.let(::shortName) ?: "-") + " skip=$skipped" +
                 (if (motions.exchanging) " X" else "") + (if (rowState.morph != null) " M" else "") + " [" + seen.toString().trim() + "]"
             }
-            ClockRoomPolicy.contentTop(stackY.toFloat(), top)
+            ClockRoomPolicy.contentTop(stackY, top)
         }
         return contentTop
     }
@@ -291,7 +440,14 @@ internal class StackHost(
 
     /** A stack row the stack's fold has faded to nothing (its injector's numStateAlpha). */
     private fun foldedAway(c: View): Boolean = runCatching {
-        (Xp.getObjectField(Xp.callMethod(c, "getInjector"), "numStateAlpha") as Float) <= 0.01f
+        val im = getInjectorMethod?.takeIf { it.declaringClass.isInstance(c) }
+            ?: c.javaClass.getMethod("getInjector").apply { isAccessible = true }
+                .also { getInjectorMethod = it }
+        val inj = im.invoke(c) ?: return false
+        val nf = numStateAlphaField?.takeIf { it.declaringClass.isInstance(inj) }
+            ?: findFieldWalking(inj.javaClass, "numStateAlpha")
+                ?.also { numStateAlphaField = it }!!
+        (nf.getFloat(inj)) <= 0.01f
     }.getOrDefault(false)
 
     /**
@@ -319,9 +475,18 @@ internal class StackHost(
         rowKey(v)?.substringAfter('|')?.substringBefore('|')?.substringAfterLast('.') ?: v.javaClass.simpleName
 
     private fun stackTargetHeight(v: View): Float = runCatching {
-        (Xp.getObjectField(Xp.callMethod(v, "getViewState")!!, "height") as Number).toFloat()
+        val state = readViewState(v)!!
+        val hf = viewStateHeightField?.takeIf { it.declaringClass.isInstance(state) }
+            ?: findFieldWalking(state.javaClass, "height")
+                ?.also { viewStateHeightField = it }!!
+        (hf.get(state) as Number).toFloat()
     }.getOrElse {
-        runCatching { (Xp.callMethod(v, "getActualHeight") as Number).toFloat() }.getOrDefault(v.height.toFloat())
+        runCatching {
+            val am = getActualHeightMethod?.takeIf { it.declaringClass.isInstance(v) }
+                ?: v.javaClass.getMethod("getActualHeight").apply { isAccessible = true }
+                    .also { getActualHeightMethod = it }
+            (am.invoke(v) as Number).toFloat()
+        }.getOrDefault(v.height.toFloat())
     }.takeIf { it > 0f } ?: v.height.toFloat()
 
     /**
@@ -360,6 +525,7 @@ internal class StackHost(
      * while the rest of the list moves. Not a card frozen for a morph about to take it.
      */
     fun releaseNativeScrollPin() {
+        endPushUpHold()
         if (pinned?.get() == null || pinnedAt != null) return
         MiniPlayerRuntime.noteTouch("pin let go for a list scroll")
         unpinCard()
@@ -449,6 +615,7 @@ internal class StackHost(
      * 2026-09-25). Null when it is neither.
      */
     fun cardHeldDy(card: View): Float? {
+        pushHeldDyWithin(card)?.let { return it }
         pinned?.get()?.takeIf { viewWithin(it, card) }?.let { v ->
             return if (pinnedAt != null) pinnedAt!! - v.translationY else pinY.value - v.translationY
         }
@@ -459,6 +626,151 @@ internal class StackHost(
         val m = cardExchange.exchange?.movers?.get(MUSIC_ISLAND)?.takeIf { it.morph != null && viewWithin(it.native, card) }
             ?: return null
         return (if (m.fromCard) m.cardAt else m.settleAt) - m.native.translationY
+    }
+
+    // ---- synchronized push-up for existing cards when a Tier-2 island expands underneath
+
+    private class PushHeld(val view: View, val startY: Float) {
+        val matrix = Matrix()
+        var lastDy = 0f
+    }
+
+    private val pushHeld = ArrayList<PushHeld>()
+    private var pushProgress = 0f
+    private var pushSettling = false
+    private var pushSettleSince = 0L
+    private var pushObserved: WeakReference<View>? = null
+    private val PUSH_SETTLE_MAX_MS = 450L
+
+    private fun pushHeldDyForView(v: View): Float {
+        if (pushHeld.isEmpty()) return 0f
+        for (i in 0 until pushHeld.size) {
+            if (pushHeld[i].view === v) return pushHeld[i].lastDy
+        }
+        return 0f
+    }
+
+    private fun pushHeldDyWithin(card: View): Float? {
+        if (pushHeld.isEmpty()) return null
+        for (i in 0 until pushHeld.size) {
+            val h = pushHeld[i]
+            if (viewWithin(h.view, card)) return h.lastDy
+        }
+        return null
+    }
+
+    internal fun isPushHeld(v: View): Boolean {
+        for (i in 0 until pushHeld.size) {
+            if (pushHeld[i].view === v) return true
+        }
+        return false
+    }
+
+    /**
+     * Captures the current drawn Y of already-expanded cards (Tier-1 card and any already-open
+     * Tier-2 rows) before releasing a new Tier-2 row below them, so they stay put during rowWait
+     * and glide upward 1:1 with the Tier-2 MiniCardMorph progress instead of snapping.
+     */
+    internal fun beginPushUpHold(openingKey: String) {
+        endPushUpHold()
+        val builtIn = HyperLightCompat.isBuiltInActive()
+        val topAnchored = HyperLightCompat.isBuiltInTopAnchored()
+        if (!shouldApplyBottomUpShift(builtIn, topAnchored)) return
+        val stack = notificationStack() ?: return
+        val seen = HashSet<View>()
+        fun capture(v: View?) {
+            if (v == null || !v.isAttachedToWindow || v.visibility != View.VISIBLE || !seen.add(v)) return
+            val existingPinDy = if (pinned?.get() === v) pinnedDy else 0f
+            if (pinned?.get() === v) unpinCard(keep = true)
+            pushHeld.add(PushHeld(v, v.translationY + existingPinDy))
+        }
+        rowState.expandedTier1Key()?.takeIf { it != openingKey }?.let { capture(rowState.nativeFor(it)) }
+        for (k in LockIslands.releasedKeys()) {
+            if (k == openingKey || k == STACK_ISLAND || LockIslands.isAppGroup(k)) continue
+            capture(rowState.nativeFor(k))
+        }
+        if (pushHeld.isEmpty()) return
+        pushProgress = 0f
+        pushSettling = false
+        pushSettleSince = 0L
+        Gen.preDraw(stack, pushPreDraw)
+        pushObserved = WeakReference(stack)
+        applyPushUpFrame()
+    }
+
+    internal fun updatePushUpProgress(progress: Float) {
+        if (pushHeld.isEmpty()) return
+        pushProgress = progress.coerceIn(0f, 1f)
+        pushSettling = false
+        applyPushUpFrame()
+    }
+
+    internal fun settlePushUpHold(toNative: Boolean) {
+        if (pushHeld.isEmpty()) return
+        if (!toNative) {
+            endPushUpHold()
+            return
+        }
+        pushProgress = 1f
+        pushSettling = true
+        pushSettleSince = android.os.SystemClock.uptimeMillis()
+        applyPushUpFrame()
+    }
+
+    internal fun endPushUpHold() {
+        if (pushHeld.isEmpty() && pushObserved == null) return
+        pushObserved?.get()?.let { Gen.unpreDraw(it, pushPreDraw) }
+        pushObserved = null
+        for (i in 0 until pushHeld.size) {
+            pushHeld[i].view.setAnimationMatrix(null)
+        }
+        pushHeld.clear()
+        pushProgress = 0f
+        pushSettling = false
+    }
+
+    private fun applyPushUpFrame() {
+        if (pushHeld.isEmpty()) return
+        if (!Main.keyguardShowing()) {
+            endPushUpHold()
+            return
+        }
+        var allSettled = pushSettling
+        val timedOut = pushSettling &&
+            android.os.SystemClock.uptimeMillis() - pushSettleSince > PUSH_SETTLE_MAX_MS
+        for (i in pushHeld.size - 1 downTo 0) {
+            val h = pushHeld[i]
+            val v = h.view
+            if (!v.isAttachedToWindow) {
+                pushHeld.removeAt(i)
+                continue
+            }
+            val targetY = stackTargetY(v)
+            val desiredY = h.startY + (targetY - h.startY) * pushProgress
+            val dy = desiredY - v.translationY
+            h.lastDy = dy
+            if (kotlin.math.abs(dy) < 0.5f) {
+                if (pushSettling) {
+                    v.setAnimationMatrix(null)
+                    h.lastDy = 0f
+                } else {
+                    h.matrix.setTranslate(0f, dy)
+                    v.setAnimationMatrix(h.matrix)
+                }
+            } else {
+                allSettled = false
+                h.matrix.setTranslate(0f, dy)
+                v.setAnimationMatrix(h.matrix)
+            }
+        }
+        if (pushHeld.isEmpty() || allSettled || timedOut) {
+            endPushUpHold()
+        }
+    }
+
+    private val pushPreDraw = ViewTreeObserver.OnPreDrawListener {
+        applyPushUpFrame()
+        true
     }
 
     private fun viewWithin(ancestor: View, v: View): Boolean {
@@ -745,21 +1057,51 @@ internal class StackHost(
             ?: (runCatching { Xp.getObjectField(stack, "mOwnScrollY") }.getOrNull() as? Number)?.toInt()
     }
 
+    private var scrollerField: java.lang.reflect.Field? = null
+    private var setOwnScrollYMethod: java.lang.reflect.Method? = null
+
     /**
-     * In HyperLight's unlocked notification centre, the user may have scrolled down through many
-     * ordinary notifications, pushing MiuiMediaHeaderView above the viewport. Resetting NSSL's
-     * scroll to 0 before starting the pill-to-card morph guarantees an in-viewport landing target.
+     * Ensures the morph landing target is in the viewport without collapsing visible notifications.
+     * In HyperOS 3 lockscreen / built-in LockShade, ownScrollY = 0 corresponds to NUMBER (all
+     * ordinary notifications hidden), so we only clamp scrolls below STACK/LIST back to that
+     * anchor and guard against focusNotifsHeight shifts accidentally tipping into NUMBER.
      */
     internal fun scrollStackToTopForCompat() {
         if (!HyperLightCompat.active()) return
         val stack = notificationStack() ?: return
+        val builtIn = HyperLightCompat.isBuiltInActive()
+        val wasVisible = builtIn && NumState.inNumber != true && NumState.state() != "NUMBER"
         val curY = nativeScrollY() ?: 0
-        if (curY <= 0) return
-        runCatching {
-            (Xp.getObjectField(stack, "mScroller") as? android.widget.OverScroller)?.abortAnimation()
+        val targetY = compatScrollTopTarget(
+            curY = curY,
+            builtInActive = builtIn,
+            stackScroll = if (builtIn) NumState.scrollTo("STACK") else null,
+            listScroll = if (builtIn) NumState.scrollTo("LIST") else null,
+        )
+        if (targetY != null) {
+            runCatching {
+                val sf = scrollerField?.takeIf { it.declaringClass.isInstance(stack) }
+                    ?: findFieldWalking(stack.javaClass, "mScroller")?.also { scrollerField = it }
+                (sf?.get(stack) as? android.widget.OverScroller)?.abortAnimation()
+            }
+            runCatching {
+                val m = setOwnScrollYMethod ?: stack.javaClass.getMethod(
+                    "setOwnScrollY", Int::class.javaPrimitiveType
+                ).apply { isAccessible = true }.also { setOwnScrollYMethod = it }
+                m.invoke(stack, targetY)
+            }.onFailure {
+                runCatching { Xp.callMethod(stack, "setOwnScrollY", targetY) }
+            }
+            stack.invalidate()
         }
-        runCatching { Xp.callMethod(stack, "setOwnScrollY", 0) }
-        stack.invalidate()
+        if (wasVisible) {
+            Gen.post {
+                if (!Gen.live() || !HyperLightCompat.isBuiltInActive()) return@post
+                if (NumState.inNumber == true || NumState.state() == "NUMBER") {
+                    NumState.goTo("STACK", anim = false, why = "island-expand-preserve")
+                }
+            }
+        }
     }
 
     /** Where the lock screen rests the list, as the gesture's DOWN read it. */

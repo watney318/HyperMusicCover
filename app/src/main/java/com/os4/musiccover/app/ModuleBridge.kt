@@ -206,6 +206,12 @@ object ModuleBridge {
         val pickup: Boolean = SettingSpec.PICKUP.defBool,
         /** Sync cover, clock, media card, lyrics and islands into HyperLight's lockscreen shade. */
         val hyperLightCompat: Boolean = SettingSpec.HYPERLIGHT_COMPAT.defBool,
+        /** Built-in unlocked lockscreen-integrated notification centre. */
+        val lockShade: Boolean = SettingSpec.LOCK_SHADE.defBool,
+        /** Compact JSON configuration for the built-in lockscreen notification centre. */
+        val lockShadeConfig: String = SettingSpec.LOCK_SHADE_CONFIG.defString,
+        /** Use HyperLight SFG API for soft glass material instead of the legacy compat path. */
+        val hyperLightSfgApi: Boolean = SettingSpec.HYPERLIGHT_SFG_API.defBool,
         /** Soft midpoint blur during wallpaper/cover switches and track swaps. */
         val wallpaperTransitionBlur: Boolean = SettingSpec.WALLPAPER_TRANSITION_BLUR.defBool,
         /**
@@ -687,9 +693,39 @@ object ModuleBridge {
         }
 
     /** Sync lockscreen music cover and super island state into HyperLight's lockscreen shade. */
-    fun setHyperLightCompat(context: Context, on: Boolean) =
+    fun setHyperLightCompat(context: Context, on: Boolean) {
+        if (on) {
+            setting(context, SettingSpec.LOCK_SHADE, false) {
+                send(context, "lockshade") { putExtra("on", false) }
+            }
+        }
         setting(context, SettingSpec.HYPERLIGHT_COMPAT, on) {
             send(context, "hyperlightcompat") { putExtra("on", on) }
+        }
+    }
+
+    /** Built-in unlocked lockscreen-integrated notification centre (mutually exclusive with HyperLight compat). */
+    fun setLockShade(context: Context, on: Boolean) {
+        if (on) {
+            setting(context, SettingSpec.HYPERLIGHT_COMPAT, false) {
+                send(context, "hyperlightcompat") { putExtra("on", false) }
+            }
+        }
+        setting(context, SettingSpec.LOCK_SHADE, on) {
+            send(context, "lockshade") { putExtra("on", on) }
+        }
+    }
+
+    /** Compact JSON configuration for the built-in lockscreen notification centre. */
+    fun setLockShadeConfig(context: Context, json: String) =
+        setting(context, SettingSpec.LOCK_SHADE_CONFIG, json) {
+            send(context, "lockshadecfg") { putExtra("json", json) }
+        }
+
+    /** Switch between HyperLight SFG API mode (true) and legacy material compatibility (false). */
+    fun setHyperLightSfgApi(context: Context, on: Boolean) =
+        setting(context, SettingSpec.HYPERLIGHT_SFG_API, on) {
+            send(context, "hyperlightsfgapi") { putExtra("on", on) }
         }
 
     /** Soft midpoint blur during wallpaper <-> cover transitions and track swaps. */
@@ -1218,6 +1254,10 @@ object ModuleBridge {
             hostInstallId = b.getString("install_id") ?: "",
             pickup = b.bool(SettingSpec.PICKUP),
             hyperLightCompat = b.bool(SettingSpec.HYPERLIGHT_COMPAT),
+            lockShade = b.bool(SettingSpec.LOCK_SHADE),
+            lockShadeConfig = b.getString(SettingSpec.LOCK_SHADE_CONFIG.key)
+                ?: SettingSpec.LOCK_SHADE_CONFIG.defString,
+            hyperLightSfgApi = b.bool(SettingSpec.HYPERLIGHT_SFG_API),
             wallpaperTransitionBlur = b.bool(SettingSpec.WALLPAPER_TRANSITION_BLUR),
             rulesDate = b.getString("rulesdate") ?: "",
             rulesCount = b.getInt("rulescount", 0),

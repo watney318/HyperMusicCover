@@ -57,6 +57,7 @@ import com.os4.musiccover.BuildConfig
 import com.os4.musiccover.app.CoverActivity
 import com.os4.musiccover.app.FpQuickActivity
 import com.os4.musiccover.app.LsposedService
+import com.os4.musiccover.app.MaterialActivity
 import com.os4.musiccover.app.MiniPlayerActivity
 import com.os4.musiccover.app.ShadeActivity
 import com.os4.musiccover.app.TransitActivity
@@ -509,6 +510,13 @@ fun HomePageView(
                         summary = stringResource(R.string.features_shade_summary),
                         onClick = {
                             context.startActivity(Intent(context, ShadeActivity::class.java))
+                        },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.features_material_title),
+                        summary = stringResource(R.string.features_material_summary),
+                        onClick = {
+                            context.startActivity(Intent(context, MaterialActivity::class.java))
                         },
                     )
                 }

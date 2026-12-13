@@ -1165,11 +1165,59 @@ public final class Settings {
     public static final Bool HYPERLIGHT_COMPAT = new Bool(SettingSpec.HYPERLIGHT_COMPAT)
             .op("hyperlightcompat", "on", Absent.TOGGLE)
             .apply((c, v) -> {
+                if (v) Settings.LOCK_SHADE.set(false);
                 Settings.HYPERLIGHT_COMPAT.set(v);
                 HyperLightCompat.onSettingChanged(v);
                 return true;
             })
             .file("hyperlightcompat");
+
+    // Built-in unlocked lockscreen-integrated notification centre.
+
+    /**
+     * Built-in lockscreen notification centre (unlocked pull-down). Off by default and mutually
+     * exclusive with {@link #HYPERLIGHT_COMPAT}. SystemUI binds live teardown/adoption via
+     * {@code LockShadeController.bindSettings()}.
+     */
+    public static final Bool LOCK_SHADE = new Bool(SettingSpec.LOCK_SHADE)
+            .op("lockshade", "on", Absent.TOGGLE)
+            .apply((c, v) -> {
+                if (v) Settings.HYPERLIGHT_COMPAT.set(false);
+                Settings.LOCK_SHADE.set(v);
+                return true;
+            })
+            .file("lockshade");
+
+    /**
+     * Compact JSON configuration for the built-in lockscreen notification centre. Stored as a
+     * single line so {@link ModuleState} line-oriented persistence remains well-formed.
+     */
+    public static final Ref<String> LOCK_SHADE_CONFIG =
+            new Ref<String>(SettingSpec.LOCK_SHADE_CONFIG, SettingSpec.LOCK_SHADE_CONFIG.defString)
+            .op("lockshadecfg", "json", Absent.IGNORE).save(Save.SOON)
+            .params(i -> i.hasExtra("json") ? singleLine(i.getStringExtra("json")) : null)
+            .sameAs(java.util.Objects::equals)
+            .apply((c, v) -> {
+                Settings.LOCK_SHADE_CONFIG.set(singleLine(v));
+                return true;
+            })
+            .file("lockshadecfg", () -> singleLine(Settings.LOCK_SHADE_CONFIG.get()),
+                    v -> Settings.LOCK_SHADE_CONFIG.set(singleLine(v)))
+            .answer(out -> out.putString(SettingSpec.LOCK_SHADE_CONFIG.key,
+                    Settings.LOCK_SHADE_CONFIG.get()));
+
+    /**
+     * Soft glass material mode: when true, use HyperLight SFG API with explicit 0x484C5347
+     * external-managed isolation; when false, keep the legacy compatibility hooks untouched.
+     * SystemUI binds live client start/stop via {@code HyperLightSfgBridge.bindSettings()}.
+     */
+    public static final Bool HYPERLIGHT_SFG_API = new Bool(SettingSpec.HYPERLIGHT_SFG_API)
+            .op("hyperlightsfgapi", "on", Absent.TOGGLE)
+            .apply((c, v) -> {
+                Settings.HYPERLIGHT_SFG_API.set(v);
+                return true;
+            })
+            .file("hyperlightsfgapi");
 
     // ---------------------------------------------------------------- the doors
 
@@ -1280,6 +1328,15 @@ public final class Settings {
         return LYRIC_APPEARANCE.change(LyricAppearance.parse(json));
     }
 
+    static Change lockShadeConfig(String json) {
+        return LOCK_SHADE_CONFIG.change(singleLine(json));
+    }
+
+    private static String singleLine(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        return raw.replace('\n', ' ').replace('\r', ' ');
+    }
+
     /**
      * What a first installation holds: every kept setting back to its default, applied as one
      * batch so the effects run the way they do for a page's change (stage 5.5). Called when the
@@ -1300,6 +1357,9 @@ public final class Settings {
         if (e == COVER_STYLE) return COVER_STYLE.change(CoverCardStyle.defaults());
         if (e == LYRIC_STYLE) return LYRIC_STYLE.change(LyricStyle.DEFAULT);
         if (e == LYRIC_APPEARANCE) return LYRIC_APPEARANCE.change(LyricAppearance.DEFAULT);
+        if (e == LOCK_SHADE_CONFIG) {
+            return LOCK_SHADE_CONFIG.change(SettingSpec.LOCK_SHADE_CONFIG.defString);
+        }
         // A first installation has no size of its own: NaN follows the clock's height, where
         // the spec's default would fix it to one fraction.
         if (e == CLOCK_SIZE) return CLOCK_SIZE.change(Float.NaN);

@@ -29,21 +29,12 @@ object HotReloadPolicy {
 
     /**
      * Processes (not packages) whose retirement and adoption are implemented and have passed
-     * the on-device matrix: Apple Music, 背屏, 高德, AOD, 小爱, SystemUI and the wallpaper
-     * process. The module matches the exact process name.
+     * the on-device matrix: Apple Music, 背屏, 高德, AOD, 小爱, and the wallpaper process.
+     * The module matches the exact process name.
      *
-     * 高德's :locationservice and :widgetProvider report the same package and get the same hooks
-     * from the same installer (AmapImmerse.handle), so they reload the way its main process does.
-     * Refused, they failed every update and sat on the old build until something killed them -
-     * frozen in the background, for as long as forty minutes. A sub-process 高德 adds later is
-     * refused until it is named here, and the home page counts it meanwhile.
-     *
-     * SystemUI is the one with views to put back: its retirement runs SystemUiRetire's groups
-     * on the main thread, and its adoption boots and re-attaches the keyguard container the old
-     * generation handed over. The wallpaper process hands over the cover it is drawing instead
-     * of putting it back: the texture is the OEM's and stays as it is. A failed adoption leaves
-     * that generation inert; it says so when the app asks ([ACTION_INERT], and SystemUI's own
-     * query), and the home page counts it with the processes its 「需要重启」 restarts.
+     * SystemUI (`com.android.systemui`) is intentionally omitted so module updates trigger a clean
+     * SystemUI restart instead of in-place hot reload, avoiding stale constructor-captured
+     * singletons (e.g. ShadeSwitchControllerImpl, ModalControllerImpl, wallpaper observers).
      */
     @JvmField
     val SUPPORTED: Set<String> = setOf(
@@ -54,7 +45,6 @@ object HotReloadPolicy {
         "com.autonavi.minimap:widgetProvider",
         "com.miui.aod",
         "com.miui.personalassistant",
-        "com.android.systemui",
         "com.miui.miwallpaper",
     )
 

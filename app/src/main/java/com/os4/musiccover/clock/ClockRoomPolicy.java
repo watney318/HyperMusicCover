@@ -4,6 +4,16 @@ package com.os4.musiccover.clock;
 public final class ClockRoomPolicy {
     private ClockRoomPolicy() {}
 
+    /**
+     * Converts on-screen stack Y back to unshifted root-local Y while built-in LockShade
+     * translates {@code keyguardRootView} vertically during pull/dismiss/settle.
+     */
+    public static float unshiftedStackY(
+            float screenY, boolean builtInLockShadeActive, float rootTranslationY) {
+        if (!builtInLockShadeActive || !Float.isFinite(rootTranslationY)) return screenY;
+        return screenY - rootTranslationY;
+    }
+
     public static float contentTop(float stackY, float visibleTop) {
         return Float.isInfinite(visibleTop) ? Float.MAX_VALUE : stackY + visibleTop;
     }

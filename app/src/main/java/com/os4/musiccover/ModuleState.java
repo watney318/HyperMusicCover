@@ -189,6 +189,9 @@ public final class ModuleState {
             setting(Settings.PICKUP),
             setting(Settings.PICKUP_CARD),
             setting(Settings.HYPERLIGHT_COMPAT),
+            setting(Settings.LOCK_SHADE),
+            setting(Settings.LOCK_SHADE_CONFIG),
+            setting(Settings.HYPERLIGHT_SFG_API),
             // Read with restoreLegacyConfig, not applyConfig: this file is migration data, and a
             // config the user has since changed must win over what was saved here.
             key("minicfg", () -> android.util.Base64.encodeToString(
