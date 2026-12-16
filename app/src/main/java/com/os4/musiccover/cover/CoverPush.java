@@ -237,6 +237,7 @@ public final class CoverPush {
         out.putExtra("fadeblur", Settings.WALLPAPER_TRANSITION_BLUR.on());
         if (!on) {
             MotionCover.onCoverOff();
+            HdCover.onCoverOff();
             CoverCardLayer.clear();
             if (HyperLightCompat.enabled()) {
                 Main.main().post(HyperLightCompat::onCoverUpdated);
@@ -264,6 +265,7 @@ public final class CoverPush {
         if (Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD) CoverCardLayer.publish(art);
         MotionCover.onCover(Settings.COVER_STYLE.get().mode == CoverCardStyle.CARD);
         Main.refreshScreenSize(ctx);
+        HdCover.onCover(art);
         int w = Main.sScreenW, h = Main.sScreenH;
         if (!Main.sVideoWallpaper && Main.sWpComposes) {
             // The source goes over instead of the composed picture, and the wallpaper process

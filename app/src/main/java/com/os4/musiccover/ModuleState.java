@@ -153,6 +153,7 @@ public final class ModuleState {
             setting(Settings.WALLPAPER_TRANSITION_BLUR),
             setting(Settings.MOTION),
             setting(Settings.MOTION_ON_DATA),
+            setting(Settings.HD_COVER),
             setting(Settings.VIDEO_FADE),
             setting(Settings.FADE_MODE),
             // A measurement rather than a setting, and kept for the same reason the geometry is:
