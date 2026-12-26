@@ -364,6 +364,10 @@ public class WallpaperProbe {
     public static volatile boolean sHomeDarkenKnown;
     /** What the OEM's keyguard texture holds right now is a cover, not the real wallpaper. */
     public static volatile boolean sTexShowsCover;
+    /** True when HyperPoster super wallpaper compat mode is enabled from SystemUI. */
+    public static volatile boolean sHyperPosterCompat;
+    /** True while SystemUI has an active music cover pushed (including on super/video wallpaper). */
+    public static volatile boolean sCoverArtActive;
     /** Set when the program on screen has no mDarken to write; the OEM's value stands from then on. */
     public static volatile boolean sDarkenBroken;
     /** The frame the fade is on. Non-null only while one is running. */
@@ -568,20 +572,28 @@ public class WallpaperProbe {
                         int which = (Integer) a.get(0);
                         Object rects = a.get(a.size() - 1);
                         Bitmap art = coverForPalette();
-                        if (art == null || (which != 2 && which != 8) || !(rects instanceof java.util.Map)) {
+                        boolean compatSlot = sHyperPosterCompat && sCoverArtActive
+                                && (which == 1 || which == 2 || which == 3 || which == 8);
+                        if (art == null || (!compatSlot && which != 2 && which != 8)
+                                || !(rects instanceof java.util.Map)) {
                             return PaletteCache.proceed(chain, name);
                         }
                         boolean full = ((java.util.Map<?, ?>) rects).isEmpty();
-                        if (full && (fRegions == null || fName == null || fInfo == null)) return PaletteCache.proceed(chain, name);
+                        boolean missingRegions = full && (fRegions == null || fName == null || fInfo == null);
+                        if (missingRegions && !(sHyperPosterCompat && sCoverArtActive)) {
+                            return PaletteCache.proceed(chain, name);
+                        }
                         try {
                             Context ctx = sCtx != null ? sCtx : (Context) Class.forName("android.app.ActivityThread")
                                     .getMethod("currentApplication").invoke(null);
                             @SuppressWarnings("unchecked")
-                            java.util.Map<String, android.graphics.Rect> mapped = full
-                                    ? (java.util.Map<String, android.graphics.Rect>) fRegions.invoke(null, ctx,
-                                            fName.invoke(null), fInfo.invoke(null), (float) art.getWidth(), (float) art.getHeight(), which)
-                                    : (java.util.Map<String, android.graphics.Rect>) convert.invoke(null, ctx,
-                                            rects, (float) art.getWidth(), (float) art.getHeight(), which);
+                            java.util.Map<String, android.graphics.Rect> mapped = missingRegions
+                                    ? new java.util.HashMap<>()
+                                    : (full
+                                            ? (java.util.Map<String, android.graphics.Rect>) fRegions.invoke(null, ctx,
+                                                    fName.invoke(null), fInfo.invoke(null), (float) art.getWidth(), (float) art.getHeight(), which)
+                                            : (java.util.Map<String, android.graphics.Rect>) convert.invoke(null, ctx,
+                                                    rects, (float) art.getWidth(), (float) art.getHeight(), which));
                             java.util.HashMap<String, Object> out = new java.util.HashMap<>();
                             // A full request answers every region the wallpaper's would, the
                             // whole-picture one included: start from the OEM's own answer and
@@ -593,9 +605,23 @@ public class WallpaperProbe {
                                         out.put(String.valueOf(e.getKey()), e.getValue());
                                     }
                                 }
-                                if (out.containsKey("full_image_rect")) {
-                                    Object p = palette.invoke(null, "full_image_rect", art, null);
-                                    if (p != null) out.put("full_image_rect", p);
+                                Object fullPal = palette.invoke(null, "full_image_rect", art, null);
+                                if (fullPal != null) {
+                                    if (sHyperPosterCompat && sCoverArtActive) {
+                                        // Never leave any OEM region on the super wallpaper's static
+                                        // placeholder palette (e.g. HyperPoster's purple lockBmp):
+                                        // seed every region with the cover's full palette first, then
+                                        // let per-region `mapped` entries refine individual slots.
+                                        for (String k : new java.util.ArrayList<>(out.keySet())) {
+                                            out.put(k, fullPal);
+                                        }
+                                        out.put("full_image_rect", fullPal);
+                                        if (!mapped.containsKey("clock_palette_region")) {
+                                            out.put("clock_palette_region", fullPal);
+                                        }
+                                    } else if (out.containsKey("full_image_rect")) {
+                                        out.put("full_image_rect", fullPal);
+                                    }
                                 }
                             }
                             for (java.util.Map.Entry<String, android.graphics.Rect> e : mapped.entrySet()) {
@@ -622,10 +648,16 @@ public class WallpaperProbe {
     /** How many palettes were answered from the cover, for the probe. */
     private static volatile int sCoverPalettes;
 
-    /** The picture on the lock texture, when it is ours; null when it is the real wallpaper. */
-    private static Bitmap coverForPalette() {
+    /**
+     * The picture to extract lockscreen palettes from: the cover while it is up, or null when the
+     * real wallpaper is showing. Under HyperPoster super wallpaper compat, the ImageWallpaper GL
+     * texture never runs so {@link #sTexShowsCover} stays false; {@link #sCoverArtActive} bridges
+     * that path so clock & notification palettes still come from the music cover.
+     */
+    static Bitmap coverForPalette() {
         Bitmap art = sArt;
-        if (!sTexShowsCover || art == null || art.isRecycled()) return null;
+        if (art == null || art.isRecycled()) return null;
+        if (!sTexShowsCover && !(sHyperPosterCompat && sCoverArtActive)) return null;
         return art;
     }
 
@@ -1433,6 +1465,9 @@ public class WallpaperProbe {
                         }
                     } else if ("art".equals(op)) {
                         sCardMode = i.getBooleanExtra("cardmode", false);
+                        if (i.hasExtra("hpcompat")) {
+                            sHyperPosterCompat = i.getBooleanExtra("hpcompat", sHyperPosterCompat);
+                        }
                         final Context cc = c;
                         boolean reload = i.getBooleanExtra("reload", false);
                         // A fade needs both ends of it in this process. Missing either one is
@@ -1483,6 +1518,7 @@ public class WallpaperProbe {
                             if (VideoTakeover.videoPath()) {
                                 WallpaperFade.cancelAll();
                                 sCurrentArtChecksum = 0;
+                                sCoverArtActive = false;
                                 sArt = null;
                                 sFitted = null;
                                 sFittedOf = null;
@@ -1539,6 +1575,7 @@ public class WallpaperProbe {
                                             return;
                                         }
                                         sCurrentArtChecksum = 0;
+                                        sCoverArtActive = false;
                                         sArt = null;
                                         sFitted = null;
                                         sFittedOf = null;
@@ -1553,6 +1590,7 @@ public class WallpaperProbe {
                             }
                             WallpaperFade.cancelAll();
                             sCurrentArtChecksum = 0;
+                            sCoverArtActive = false;
                             sArt = null;
                             sFitted = null;
                             sFittedOf = null;
@@ -2160,6 +2198,8 @@ public class WallpaperProbe {
             Xp.log(TAG + "lyric blur " + (sLyricBlur ? "on" : "off") + " with the new cover");
         }
         sArt = b;
+        sCoverArtActive = b != null;
+        if (sHyperPosterCompat) PaletteCache.clear();
         sAsks = 0;
         sFitted = null;
         sFittedOf = null;

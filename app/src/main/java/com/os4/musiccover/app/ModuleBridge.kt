@@ -122,8 +122,10 @@ object ModuleBridge {
         /** The card's cover/lyrics page button. Off by default. */
         val mcPageButton: Boolean = SettingSpec.MC_PAGE_BUTTON.defBool,
         val hideFingerprint: Boolean = SettingSpec.HIDE_FP.defBool,
-        /** Apple Music motion artwork in place of the still cover. Off by default. */
+        /** Apple Music motion artwork on the lock screen. On by default. */
         val motionCover: Boolean = SettingSpec.MOTION.defBool,
+        /** Apple Music motion artwork in the unlocked notification centre. Off by default. */
+        val motionShadeCover: Boolean = SettingSpec.MOTION_SHADE.defBool,
         val motionOnData: Boolean = SettingSpec.MOTION_ON_DATA.defBool,
         val hdCover: Boolean = SettingSpec.HD_COVER.defBool,
         /** Draw the big clock's colon on the styles that drop it. */
@@ -205,14 +207,16 @@ object ModuleBridge {
         val transit: Boolean = SettingSpec.TRANSIT.defBool,
         /** 取餐码: a 微信 order page's pickup code on the island (Settings.PICKUP). */
         val pickup: Boolean = SettingSpec.PICKUP.defBool,
-        /** Sync cover, clock, media card, lyrics and islands into HyperLight's lockscreen shade. */
-        val hyperLightCompat: Boolean = SettingSpec.HYPERLIGHT_COMPAT.defBool,
         /** Built-in unlocked lockscreen-integrated notification centre. */
         val lockShade: Boolean = SettingSpec.LOCK_SHADE.defBool,
         /** Compact JSON configuration for the built-in lockscreen notification centre. */
         val lockShadeConfig: String = SettingSpec.LOCK_SHADE_CONFIG.defString,
         /** Use HyperLight SFG API for soft glass material instead of the legacy compat path. */
         val hyperLightSfgApi: Boolean = SettingSpec.HYPERLIGHT_SFG_API.defBool,
+        /** Compatibility mode for HyperPoster super wallpaper. */
+        val hyperPosterCompat: Boolean = SettingSpec.HYPERPOSTER_COMPAT.defBool,
+        /** Live SystemUI report of whether HyperPoster super wallpaper is currently active; null if unanswered. */
+        val hyperPosterActive: Boolean? = null,
         /** Soft midpoint blur during wallpaper/cover switches and track swaps. */
         val wallpaperTransitionBlur: Boolean = SettingSpec.WALLPAPER_TRANSITION_BLUR.defBool,
         /**
@@ -566,6 +570,11 @@ object ModuleBridge {
             send(context, "motion") { putExtra("on", on) }
         }
 
+    fun setMotionShadeCover(context: Context, on: Boolean) =
+        setting(context, SettingSpec.MOTION_SHADE, on) {
+            send(context, "motion") { putExtra("shade", on) }
+        }
+
     fun setMotionOnData(context: Context, on: Boolean) =
         setting(context, SettingSpec.MOTION_ON_DATA, on) {
             send(context, "motion") { putExtra("data", on) }
@@ -698,29 +707,11 @@ object ModuleBridge {
             send(context, "pickup") { putExtra("on", on) }
         }
 
-    /** Sync lockscreen music cover and super island state into HyperLight's lockscreen shade. */
-    fun setHyperLightCompat(context: Context, on: Boolean) {
-        if (on) {
-            setting(context, SettingSpec.LOCK_SHADE, false) {
-                send(context, "lockshade") { putExtra("on", false) }
-            }
-        }
-        setting(context, SettingSpec.HYPERLIGHT_COMPAT, on) {
-            send(context, "hyperlightcompat") { putExtra("on", on) }
-        }
-    }
-
-    /** Built-in unlocked lockscreen-integrated notification centre (mutually exclusive with HyperLight compat). */
-    fun setLockShade(context: Context, on: Boolean) {
-        if (on) {
-            setting(context, SettingSpec.HYPERLIGHT_COMPAT, false) {
-                send(context, "hyperlightcompat") { putExtra("on", false) }
-            }
-        }
+    /** Built-in unlocked lockscreen-integrated notification centre. */
+    fun setLockShade(context: Context, on: Boolean) =
         setting(context, SettingSpec.LOCK_SHADE, on) {
             send(context, "lockshade") { putExtra("on", on) }
         }
-    }
 
     /** Compact JSON configuration for the built-in lockscreen notification centre. */
     fun setLockShadeConfig(context: Context, json: String) =
@@ -732,6 +723,12 @@ object ModuleBridge {
     fun setHyperLightSfgApi(context: Context, on: Boolean) =
         setting(context, SettingSpec.HYPERLIGHT_SFG_API, on) {
             send(context, "hyperlightsfgapi") { putExtra("on", on) }
+        }
+
+    /** Toggle HyperPoster super wallpaper compatibility mode. */
+    fun setHyperPosterCompat(context: Context, on: Boolean) =
+        setting(context, SettingSpec.HYPERPOSTER_COMPAT, on) {
+            send(context, "hyperpostercompat") { putExtra("on", on) }
         }
 
     /** Soft midpoint blur during wallpaper <-> cover transitions and track swaps. */
@@ -1218,6 +1215,7 @@ object ModuleBridge {
             mcPageButton = b.bool(SettingSpec.MC_PAGE_BUTTON),
             hideFingerprint = b.bool(SettingSpec.HIDE_FP),
             motionCover = b.bool(SettingSpec.MOTION),
+            motionShadeCover = b.bool(SettingSpec.MOTION_SHADE),
             motionOnData = b.bool(SettingSpec.MOTION_ON_DATA),
             hdCover = b.bool(SettingSpec.HD_COVER),
             forceColon = b.bool(SettingSpec.COLON),
@@ -1260,11 +1258,16 @@ object ModuleBridge {
             settingsRev = b.getLong("settings_rev", 0L),
             hostInstallId = b.getString("install_id") ?: "",
             pickup = b.bool(SettingSpec.PICKUP),
-            hyperLightCompat = b.bool(SettingSpec.HYPERLIGHT_COMPAT),
             lockShade = b.bool(SettingSpec.LOCK_SHADE),
             lockShadeConfig = b.getString(SettingSpec.LOCK_SHADE_CONFIG.key)
                 ?: SettingSpec.LOCK_SHADE_CONFIG.defString,
             hyperLightSfgApi = b.bool(SettingSpec.HYPERLIGHT_SFG_API),
+            hyperPosterCompat = b.bool(SettingSpec.HYPERPOSTER_COMPAT),
+            hyperPosterActive = if (b.containsKey("hyperposter_active")) {
+                b.getBoolean("hyperposter_active")
+            } else {
+                null
+            },
             wallpaperTransitionBlur = b.bool(SettingSpec.WALLPAPER_TRANSITION_BLUR),
             rulesDate = b.getString("rulesdate") ?: "",
             rulesCount = b.getInt("rulescount", 0),

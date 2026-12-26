@@ -196,8 +196,8 @@ public final class HdArt {
     }
 
     /** Direct album-item match on Apple Music's search page: exact edition + artist. */
-    private static String findAppleDirectAlbumArt(String page, String album, String artist,
-                                                  int targetSide) {
+    static String findAppleDirectAlbumArt(String page, String album, String artist,
+                                          int targetSide) {
         JSONArray sections = appleSections(page);
         if (sections == null) return null;
         String who = MotionArt.norm(MotionArt.firstArtist(artist));
@@ -211,7 +211,7 @@ public final class HdArt {
                 if (it == null) continue;
                 JSONObject cd = it.optJSONObject("contentDescriptor");
                 if (cd == null || !"album".equals(cd.optString("kind"))) continue;
-                if (!AlbumMatch.matches(it.optString("title", ""), album)) continue;
+                if (!AlbumMatch.matches(MotionArt.itemTitle(it), album)) continue;
                 String by = appleSubtitleArtist(it);
                 if (!who.isEmpty() && !by.isEmpty() && !MotionArt.norm(by).contains(who)
                         && !who.contains(MotionArt.norm(by))) {
@@ -253,7 +253,7 @@ public final class HdArt {
                 if (it == null) continue;
                 JSONObject cd = it.optJSONObject("contentDescriptor");
                 if (cd == null || !"song".equals(cd.optString("kind"))) continue;
-                if (!want.equals(MotionArt.norm(stripFeat(it.optString("title", ""))))) continue;
+                if (!want.equals(MotionArt.norm(stripFeat(MotionArt.itemTitle(it))))) continue;
                 String by = appleSubtitleArtist(it);
                 if (!who.isEmpty() && !by.isEmpty() && !MotionArt.norm(by).contains(who)
                         && !who.contains(MotionArt.norm(by))) {

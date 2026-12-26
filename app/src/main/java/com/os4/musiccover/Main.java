@@ -853,6 +853,9 @@ public class Main extends XposedModule {
                 // HyperLight unlocked lockscreen notification centre compatibility (also bridges
                 // cover/clock/lyrics/islands for built-in LockShade).
                 Feature.of("feature:hyperlight_compat", false, c -> HyperLightCompat.install(c.host)),
+                // HyperPoster super wallpaper compatibility (foreground yield + pull-up unlock
+                // scale & blur on the in-tree music cover).
+                Feature.of("feature:hyperposter_compat", false, c -> HyperPosterCompat.install(c.host)),
                 lockShadeBoot
                         ? Feature.of("feature:lock_shade", false,
                                 c -> com.os4.musiccover.shade.LockShadeController.install(c.host))
@@ -1102,10 +1105,13 @@ public class Main extends XposedModule {
         try {
             Class<?> ks = Xp.findClass("com.android.systemui.keyguard.KeyguardService$2", cl);
             Xp.hookAll("sysui.screen.sleep", ks, "onStartedGoingToSleep", chain -> {
+                forgetSysReads();
+                com.os4.musiccover.shade.LockShadeController.onScreenOff();
                 Object result = chain.proceed();
                 main().post(new Runnable() {
                     @Override
                     public void run() {
+                        LockTaps.resetTransientTouchState();
                         CoverMorphLayer.cancel();
                         if (clockHeld()) ClockCollapse.toAod();
                     }
@@ -1133,10 +1139,13 @@ public class Main extends XposedModule {
                     "startKeyguardExitAnimationByInteractiveOrFullAODUnlockAnimation", "inj",
                     "sysui.lyrics.leave.inj");
             Xp.hookAll("sysui.screen.wake", ks, "onStartedWakingUp", chain -> {
+                forgetSysReads();
                 ClockCollapse.noteWaking();
                 main().post(new Runnable() {
                     @Override
                     public void run() {
+                        LockTaps.resetTransientTouchState();
+                        com.os4.musiccover.shade.LockShadeController.onWakeToKeyguard();
                         MotionTrace.start("wake");
                     }
                 });
@@ -1405,24 +1414,35 @@ public class Main extends XposedModule {
                     // The all_in_one family, which this hook does not act on - and the only
                     // place a probe could see that the channel was used at all. `getArgs`
                     // allocates, and this runs every frame: taken only while a run is armed.
-                    if (ClockMove.on()) {
+                    boolean immediateClock =
+                            com.os4.musiccover.shade.LockShadeController.isSuppressingStackEntryAnim()
+                                    || (com.os4.musiccover.shade.LockShadeController.isActive()
+                                            && com.os4.musiccover.shade.LockShadeTouch.isNsslTouchActive());
+                    if (ClockMove.on() || immediateClock) {
                         Object[] a = chain.getArgs().toArray();
-                        ClockMove.noteState((Float) a[0], a[1], (Float) a[0]);
+                        if (immediateClock && a.length >= 2 && Boolean.FALSE.equals(a[1])) {
+                            // KeyguardClockContainer arg1 is isDragOrFling (withAnim = !isDragOrFling).
+                            a[1] = Boolean.TRUE;
+                            if (ClockMove.on()) ClockMove.noteState((Float) a[0], a[1], (Float) a[0]);
+                            return chain.proceed(a);
+                        }
+                        if (ClockMove.on()) ClockMove.noteState((Float) a[0], a[1], (Float) a[0]);
                     }
                     return chain.proceed();
                 }
                 Object[] args = chain.getArgs().toArray();
                 float requested = (Float) args[0];
+                if (com.os4.musiccover.shade.LockShadeController.isSuppressingStackEntryAnim()
+                        && args.length >= 2 && Boolean.FALSE.equals(args[1])) {
+                    args[1] = Boolean.TRUE;
+                }
                 // Not our own writes, which are not what the system asked for. The system's
                 // re-assertions while we hold ARE: they carry where the notifications start, and
                 // the small clock gives way to them off this number.
                 if (!sSelfDriving && !ClockRoom.sRoomReasserting) sLastSystemY = requested;
                 Float hold = sHoldY;
                 if (hold != null && requested != hold) args[0] = hold;
-                else if (hold == null) {
-                    args[0] = com.os4.musiccover.shade.LockShadeLayout.adjustNotifY(
-                            ClockRoom.roomForRows(requested));
-                }
+                else if (hold == null) args[0] = ClockRoom.roomForRows(requested);
                 ClockMove.noteState(requested, args[1], (Float) args[0]);
                 return chain.proceed(args);
             });
@@ -1493,9 +1513,14 @@ public class Main extends XposedModule {
             });
             Xp.hookAll("sysui.clock.text_color", timeView, "setTextColor", chain -> {
                 View self = (View) chain.getThisObject();
-                if (!ClockGlass.glassStyleFor(self)) return chain.proceed();
+                boolean glass = ClockGlass.glassStyleFor(self);
+                if (!glass && !(HyperPosterCompat.isCompatEnabled() && sCoverMode && sCoverTint != 0)) {
+                    return chain.proceed();
+                }
                 Object[] args = chain.getArgs().toArray();
-                args[0] = legible(self, (Integer) args[0]);
+                args[0] = glass
+                        ? legible(self, (Integer) args[0])
+                        : HyperPosterCompat.tintPaletteColor((Integer) args[0], sCoverTint);
                 return chain.proceed(args);
             });
             // The glass's dark/light switch (glassData[6]), which two OEM routes decide from two
@@ -1523,6 +1548,27 @@ public class Main extends XposedModule {
                     // Only a palette that came with its colours: the ones the OEM computes from a
                     // picture. The map-less calls re-send a textDark without looking at anything.
                     if (sCoverMode && a.size() > 2 && a.get(1) instanceof Boolean && a.get(2) != null) {
+                        if (HyperPosterCompat.isCompatEnabled() && sCoverTint != 0) {
+                            boolean coverLight = HyperPosterCompat.isCoverTintLight(sCoverTint);
+                            sBrightCover = coverLight;
+                            Object[] copy = a.toArray();
+                            copy[1] = coverLight;
+                            if (copy[2] instanceof java.util.Map) {
+                                java.util.Map<?, ?> origMap = (java.util.Map<?, ?>) copy[2];
+                                java.util.HashMap<Object, Object> remapped = new java.util.HashMap<>(origMap.size());
+                                for (java.util.Map.Entry<?, ?> e : origMap.entrySet()) {
+                                    Object val = e.getValue();
+                                    if (val instanceof Integer) {
+                                        remapped.put(e.getKey(),
+                                                HyperPosterCompat.tintPaletteColor((Integer) val, sCoverTint));
+                                    } else {
+                                        remapped.put(e.getKey(), val);
+                                    }
+                                }
+                                copy[2] = remapped;
+                            }
+                            return chain.proceed(copy);
+                        }
                         sBrightCover = (Boolean) a.get(1);
                     }
                     return chain.proceed();
@@ -1549,10 +1595,7 @@ public class Main extends XposedModule {
                 if (!sSelfDriving && !ClockRoom.sRoomReasserting) sLastSystemY = requested;
                 Float hold = sHoldY;
                 if (hold != null && requested != hold) args[0] = hold;
-                else if (hold == null && !sSelfDriving) {
-                    args[0] = com.os4.musiccover.shade.LockShadeLayout.adjustNotifY(
-                            ClockRoom.roomForRows(requested));
-                }
+                else if (hold == null && !sSelfDriving) args[0] = ClockRoom.roomForRows(requested);
                 ClockMove.noteNotifY(requested, (Float) args[0]);
                 // The coerced Y has to reach the original, which is what proceed(args) is for:
                 // this is the one hook whose whole purpose is rewriting an argument.
@@ -1650,11 +1693,6 @@ public class Main extends XposedModule {
         Xp.log(TAG + "receiver registered for " + ACTION);
         // A SystemUI that starts mid-navigation missed 高德's init; there is a receiver now.
         ImmersiveHost.onStart(ctx);
-        try {
-            com.os4.musiccover.material.HyperLightSfgBridge.onBoot(ctx);
-        } catch (Throwable t) {
-            Xp.w(TAG + "HyperLight SFG bridge boot failed: " + t);
-        }
         // (registerSecretCode is defined below; see the comment there for why the dialled code
         // is answered from in here rather than by the app's own manifest receiver.)
         // Asks the wallpaper process what it can take, now that there is a receiver for the
@@ -1690,6 +1728,13 @@ public class Main extends XposedModule {
         } catch (Throwable t) {
             Xp.w(TAG + "settings flush failed: " + t);
         }
+        // Start HyperLight SFG API client only after both state file and remote prefs have been
+        // restored, so HYPERLIGHT_SFG_API reflects the persisted user choice on cold boot.
+        try {
+            com.os4.musiccover.material.HyperLightSfgBridge.onBoot(ctx);
+        } catch (Throwable t) {
+            Xp.w(TAG + "HyperLight SFG bridge boot failed: " + t);
+        }
         // What it restored goes onto the lock screen here when there is one - an attach, a dry
         // run's re-entry - exactly where loadState used to do it. Booted at process start there
         // is none yet; the attach does it then, and an adoption after its boot step.
@@ -1711,6 +1756,11 @@ public class Main extends XposedModule {
         worker().post(new Runnable() {
             @Override
             public void run() {
+                try {
+                    HyperPosterCompat.onBoot(appCtx);
+                } catch (Throwable t) {
+                    Xp.w(TAG + "HyperPosterCompat boot failed: " + t);
+                }
                 String k = CoverPush.wallpaperKind(appCtx, "lock");
                 sVideoWallpaper = liveKind(k);
                 if (sVideoWallpaper && sDepthHidden) main().post(new Runnable() {
@@ -1740,11 +1790,14 @@ public class Main extends XposedModule {
                 if (!Intent.ACTION_USER_PRESENT.equals(a)) LockLyrics.resumeWatch();
                 if (Intent.ACTION_SCREEN_ON.equals(a)) {
                     sScreenOn = true;
+                    LockTaps.resetTransientTouchState();
+                    com.os4.musiccover.shade.LockShadeController.onWakeToKeyguard();
                     sAodGrey = Float.NaN;
                     ClockGlass.applyGlassBrightness();
                 } else if (Intent.ACTION_SCREEN_OFF.equals(a)) {
                     sScreenOn = false;
                     com.os4.musiccover.shade.LockShadeController.onScreenOff();
+                    LockTaps.resetTransientTouchState();
                     sAodGrey = Float.NaN;
                     // The wallpaper dim belongs to the lit lyric page; the doze has its own
                     // wallpaper dim and stacking the two would darken the AOD. The wake
@@ -2460,15 +2513,30 @@ public class Main extends XposedModule {
             };
 
     static void startBlurSync(String why) {
+        startBlurSync(why, BLUR_SYNC_MS);
+    }
+
+    static void startBlurSync(String why, long durationMs) {
+        if (durationMs <= 0L) return;
         long now = android.os.SystemClock.uptimeMillis();
         boolean fresh = now >= sBlurSyncUntil;
-        sBlurSyncUntil = now + BLUR_SYNC_MS;
+        long targetUntil = now + durationMs;
+        if (targetUntil > sBlurSyncUntil) {
+            sBlurSyncUntil = targetUntil;
+        }
         if (sBlurSyncPumping) return;
         sBlurSyncPumping = true;
         Gen.frame(sBlurSyncFrame);
-        // One line per burst, not per frame: the pump runs for over a thousand frames.
-        Xp.log(TAG + "blur sync pumping " + BLUR_SYNC_MS + "ms (" + why + ")"
+        // One line per burst, not per frame: the pump runs across multiple vsyncs.
+        Xp.log(TAG + "blur sync pumping " + durationMs + "ms (" + why + ")"
                 + (fresh ? "" : " (extended)"));
+    }
+
+    static void stopBlurSync() {
+        sBlurSyncUntil = 0L;
+        if (!sBlurSyncPumping) return;
+        sBlurSyncPumping = false;
+        Gen.unframe(sBlurSyncFrame);
     }
 
     /**

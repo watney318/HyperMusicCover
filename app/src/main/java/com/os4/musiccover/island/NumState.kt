@@ -89,8 +89,13 @@ internal object NumState {
         // the stack is either the island or the list, as ColorOS's is either capsule or list.
         runCatching {
             Xp.hookAll("sysui.numstate.switch_stack", vmClass, "switchStackStatus") { chain ->
+                val info = chain.args.firstOrNull()
+                if (com.os4.musiccover.shade.LockShadeNoSink.isActive()) {
+                    val flatTarget = com.os4.musiccover.shade.LockShadeNoSink.resolveStackStatusTargetY(info)
+                    if (flatTarget != null) return@hookAll flatTarget
+                }
                 val target = chain.proceed()
-                runCatching { handsUp(chain.thisObject, chain.args.firstOrNull(), target as Float) }
+                runCatching { handsUp(chain.thisObject, info, target as Float) }
                     .getOrNull() ?: target
             }
         }.onFailure { Xp.log("MCNum: hands-up unhookable: $it") }

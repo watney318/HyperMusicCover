@@ -6,15 +6,22 @@ import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.os.SystemClock;
 import android.view.Choreographer;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.WindowManager;
 import android.widget.ImageView;
+
+import com.os4.musiccover.cover.CompatVideo;
+import com.os4.musiccover.cover.CoverCardStyle;
+import com.os4.musiccover.lyrics.LockLyrics;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -63,6 +70,8 @@ final class HyperLightBackdrop {
     }
 
     private static volatile CompatCoverView sView;
+    private static volatile SurfaceView sVideoSurfaceView;
+    private static SurfaceHolder.Callback sVideoSurfaceCb;
     private static WeakReference<ViewGroup> sHostContainer;
     private static WeakReference<ImageView> sOrigIv;
     private static WeakReference<View> sBlurredOrigIv;
@@ -84,6 +93,11 @@ final class HyperLightBackdrop {
     private static int sShownArtPrint;
     private static boolean sShownFrosted;
 
+    private static final float VIDEO_FADE_MS = 280f;
+    private static float sVideoAlpha;
+    private static long sVideoFadeAt;
+    private static boolean sVideoFadeScheduled;
+
     private static Method sWmgGetInstance;
     private static Field sWmgViewsField;
     private static boolean sWmgResolved;
@@ -93,6 +107,14 @@ final class HyperLightBackdrop {
         public void doFrame(long frameTimeNanos) {
             sAnimScheduled = false;
             stepAnim();
+        }
+    };
+
+    private static final Choreographer.FrameCallback VIDEO_FADE_FRAME = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            sVideoFadeScheduled = false;
+            stepVideoFade();
         }
     };
 
@@ -125,6 +147,51 @@ final class HyperLightBackdrop {
 
     static float fallbackHostAlpha(float translationY, int rootHeight, float rootAlpha) {
         return HyperLightCompat.pullFadeAlpha(translationY, rootHeight) * clamp01(rootAlpha);
+    }
+
+    /**
+     * Pure policy check: hide the underlying wallpaper ImageView in built-in LockShade once
+     * CompatCoverView is completely opaque and stationary, eliminating a full-screen overdraw pass.
+     */
+    static boolean shouldHideOrigWallpaperUnderCover(
+            boolean builtInActive,
+            boolean coverVisible,
+            float finalAlpha,
+            boolean isAnimating,
+            boolean hasCoverBitmap) {
+        return builtInActive
+                && coverVisible
+                && finalAlpha >= 0.999f
+                && !isAnimating
+                && hasCoverBitmap;
+    }
+
+    /** Pure policy check: skip drawing static fallback cover beneath a fully opaque live video frame. */
+    static boolean shouldSkipStaticUnderVideo(boolean hasVideoFrame, float videoAlpha, boolean isSwapMode) {
+        return hasVideoFrame && videoAlpha >= 0.999f && !isSwapMode;
+    }
+
+    /**
+     * Pure policy check: whether the independent {@code SurfaceView} direct video path is allowed
+     * to be visible. Deferred until {@code OPEN} (full-screen settled) across both Soft Glass and
+     * Classic Blur styles so adding/showing an opaque Z-order-on-top {@code SurfaceView} never
+     * triggers mid-pull {@code relayoutWindow()} or backdrop layout churn.
+     */
+    static boolean canShowDirectVideoSurface(
+            boolean builtInActive,
+            boolean usingFallbackWindow,
+            boolean classicBlurStyle,
+            boolean settledOpen) {
+        if (!builtInActive || usingFallbackWindow) return false;
+        return settledOpen;
+    }
+
+    private static boolean isDirectVideoSurfaceAllowed() {
+        return canShowDirectVideoSurface(
+                HyperLightCompat.isBuiltInActive(),
+                sUsingFallbackWindow,
+                com.os4.musiccover.shade.LockShadeController.config().usesClassicBlurStyle(),
+                com.os4.musiccover.shade.LockShadeController.isSettledOpen());
     }
 
     // ------------------------------------------------------------------ public / package API
@@ -167,9 +234,22 @@ final class HyperLightBackdrop {
                 v.invalidate();
             } else {
                 boolean isBlurToggle = artPrint != 0 && artPrint == sShownArtPrint && frosted != sShownFrosted;
-                if (shouldAnimate && hostA > HOST_VISIBLE_THRESHOLD) {
+                if (isBlurToggle && (CompatVideo.hasDirectFrame() || CompatVideo.frame() != null) && sVideoAlpha > 0.5f) {
+                    // Live motion cover frosts itself smoothly in GL; update the fallback still
+                    // without interrupting playback with a static crossfade.
+                    v.prevBitmap = null;
+                    v.currBitmap = target;
+                    v.swapAlpha = 1f;
+                    CompatVideo.setFrost(frosted);
+                    applyVisuals();
+                    v.invalidate();
+                } else if (shouldAnimate && hostA > HOST_VISIBLE_THRESHOLD) {
                     stopAnim();
                     clearBlur();
+                    if (!isBlurToggle) {
+                        stopVideoFade();
+                        sVideoAlpha = 0f;
+                    }
                     Bitmap previous = v.currBitmap;
                     v.prevBitmap = (previous != null && !previous.isRecycled()) ? previous : null;
                     v.currBitmap = target;
@@ -190,12 +270,16 @@ final class HyperLightBackdrop {
 
         sShownArtPrint = artPrint;
         sShownFrosted = frosted;
+        syncVideoState();
     }
 
     static void hide(boolean animate) {
+        CompatVideo.want(false);
         CompatCoverView v = sView;
         if (v == null) {
             clearOrigBlur();
+            stopVideoFade();
+            sVideoAlpha = 0f;
             sCoverAlpha = 0f;
             sMode = Mode.IDLE;
             return;
@@ -235,6 +319,10 @@ final class HyperLightBackdrop {
         snapHidden();
     }
 
+    static boolean isUsingFallbackWindow() {
+        return sUsingFallbackWindow;
+    }
+
     static void syncHostAlpha() {
         CompatCoverView v = sView;
         if (v == null || (sMode == Mode.IDLE && sCoverAlpha <= EPS && v.getVisibility() != View.VISIBLE)) {
@@ -249,6 +337,7 @@ final class HyperLightBackdrop {
             }
         }
         applyVisuals();
+        syncVideoState();
     }
 
     static boolean holdsBitmap(Bitmap b) {
@@ -259,6 +348,10 @@ final class HyperLightBackdrop {
 
     static void detach() {
         stopAnim();
+        stopVideoFade();
+        detachVideoSurfaceView();
+        CompatVideo.want(false);
+        sVideoAlpha = 0f;
         clearBlur();
         CompatCoverView v = sView;
         sView = null;
@@ -287,11 +380,15 @@ final class HyperLightBackdrop {
         }
         sFallbackWm = null;
         sUsingFallbackWindow = false;
+        restoreOrigWallpaperVisibility();
         sHostContainer = null;
         sOrigIv = null;
     }
 
     static void retire() {
+        CompatVideo.setOnFrameListener(null);
+        CompatVideo.setOnDirectReadyListener(null);
+        CompatVideo.setOnSourceChangedListener(null);
         detach();
         sFallbackFailed = false;
     }
@@ -303,8 +400,10 @@ final class HyperLightBackdrop {
         return "host=" + host
                 + " mode=" + sMode.name().toLowerCase()
                 + " covA=" + Main.r2(sCoverAlpha)
+                + " vidA=" + Main.r2(sVideoAlpha)
                 + " hostA=" + Main.r2(readHostAlpha())
-                + " vis=" + vis;
+                + " vis=" + vis
+                + " video={" + CompatVideo.stats() + "}";
     }
 
     // ------------------------------------------------------------------ animation engine
@@ -330,6 +429,10 @@ final class HyperLightBackdrop {
 
     private static void snapHidden() {
         stopAnim();
+        stopVideoFade();
+        hideVideoSurfaceView();
+        CompatVideo.want(false);
+        sVideoAlpha = 0f;
         clearBlur();
         CompatCoverView v = sView;
         sMode = Mode.IDLE;
@@ -341,6 +444,7 @@ final class HyperLightBackdrop {
             v.setAlpha(0f);
             if (v.getVisibility() != View.GONE) v.setVisibility(View.GONE);
         }
+        restoreOrigWallpaperVisibility();
     }
 
     private static void startAnim(long durationMs) {
@@ -390,15 +494,18 @@ final class HyperLightBackdrop {
 
         if (t >= 1f) {
             clearBlur();
-            if (sMode == Mode.SWAP) {
+            Mode finished = sMode;
+            sMode = Mode.IDLE;
+            if (finished == Mode.SWAP) {
                 v.prevBitmap = null;
                 v.swapAlpha = 1f;
+                applyVisuals();
                 v.invalidate();
-            } else if (sMode == Mode.ENTER) {
+            } else if (finished == Mode.ENTER) {
                 sCoverAlpha = 1f;
                 applyVisuals();
             }
-            sMode = Mode.IDLE;
+            syncVideoState();
             triggerGlassRefresh();
             return;
         }
@@ -418,12 +525,135 @@ final class HyperLightBackdrop {
         if (!wantVisible) {
             if (v.getVisibility() != View.GONE) v.setVisibility(View.GONE);
             if (v.getAlpha() != 0f) v.setAlpha(0f);
+            hideVideoSurfaceView();
+            restoreOrigWallpaperVisibility();
             return;
         }
         int wantVis = (!sUsingFallbackWindow || finalA > EPS) ? View.VISIBLE : View.GONE;
         if (v.getVisibility() != wantVis) v.setVisibility(wantVis);
         if (Math.abs(v.getAlpha() - finalA) > 0.003f) {
             v.setAlpha(finalA);
+        }
+        syncVideoSurfaceAlpha(wantVis == View.VISIBLE, finalA);
+        syncOrigWallpaperOcclusion(wantVis == View.VISIBLE, finalA, v.currBitmap != null && !v.currBitmap.isRecycled());
+    }
+
+    private static void syncVideoSurfaceAlpha(boolean coverVisible, float finalAlpha) {
+        SurfaceView sv = sVideoSurfaceView;
+        if (sv == null) return;
+        if (!coverVisible || sMode == Mode.EXIT || sMode == Mode.SWAP || !isDirectVideoSurfaceAllowed()) {
+            hideVideoSurfaceView();
+            return;
+        }
+        float targetA = CompatVideo.hasDirectFrame() ? clamp01(finalAlpha * sVideoAlpha) : 0f;
+        if (Math.abs(sv.getAlpha() - targetA) > 0.003f) {
+            sv.setAlpha(targetA);
+        }
+    }
+
+    private static void hideVideoSurfaceView() {
+        SurfaceView sv = sVideoSurfaceView;
+        if (sv == null) return;
+        if (sv.getAlpha() != 0f) sv.setAlpha(0f);
+        if (sv.getVisibility() != View.GONE) sv.setVisibility(View.GONE);
+    }
+
+    private static void detachVideoSurfaceView() {
+        SurfaceView sv = sVideoSurfaceView;
+        SurfaceHolder.Callback cb = sVideoSurfaceCb;
+        sVideoSurfaceView = null;
+        sVideoSurfaceCb = null;
+        CompatVideo.setOutputSurface(null, 0, 0);
+        if (sv != null) {
+            if (cb != null) {
+                try {
+                    sv.getHolder().removeCallback(cb);
+                } catch (Throwable ignored) {
+                }
+            }
+            ViewParent p = sv.getParent();
+            if (p instanceof ViewGroup) {
+                try {
+                    ((ViewGroup) p).removeView(sv);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void ensureVideoSurfaceMounted(ViewGroup container) {
+        if (!HyperLightCompat.isBuiltInActive() || container == null) return;
+        SurfaceView sv = sVideoSurfaceView;
+        if (sv != null && sv.getParent() == container) return;
+        detachVideoSurfaceView();
+        sv = new SurfaceView(container.getContext());
+        sv.setZOrderOnTop(true);
+        sv.setClickable(false);
+        sv.setFocusable(false);
+        sv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        sv.getHolder().setFormat(PixelFormat.OPAQUE);
+        sv.setAlpha(0f);
+        sv.setVisibility(View.GONE);
+        final SurfaceView targetSv = sv;
+        SurfaceHolder.Callback cb = new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                Rect frame = holder.getSurfaceFrame();
+                int fw = frame != null ? frame.width() : 0;
+                int fh = frame != null ? frame.height() : 0;
+                applyDirectSurfaceSize(targetSv, holder, fw, fh);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                applyDirectSurfaceSize(targetSv, holder, width, height);
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                CompatVideo.setOutputSurface(null, 0, 0);
+            }
+        };
+        sv.getHolder().addCallback(cb);
+        sVideoSurfaceView = sv;
+        sVideoSurfaceCb = cb;
+        container.addView(sv, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        Gen.ownView(container, sv);
+    }
+
+    private static void applyDirectSurfaceSize(SurfaceView sv, SurfaceHolder holder, int curW, int curH) {
+        int vw = sv.getWidth() > 0 ? sv.getWidth() : (curW > 0 ? curW : Main.sScreenW);
+        int vh = sv.getHeight() > 0 ? sv.getHeight() : (curH > 0 ? curH : Main.sScreenH);
+        if (vw <= 0 || vh <= 0) return;
+        int[] out = CompatVideo.computeOutputSize(vw, vh, CompatVideo.MAX_LONG_SIDE);
+        if (curW != out[0] || curH != out[1]) {
+            holder.setFixedSize(out[0], out[1]);
+            return;
+        }
+        CompatVideo.setOutputSurface(holder.getSurface(), out[0], out[1]);
+    }
+
+    private static void syncOrigWallpaperOcclusion(boolean coverVisible, float finalAlpha, boolean hasBitmap) {
+        ImageView orig = currentOrigIv();
+        if (orig == null) return;
+        boolean hideOrig = shouldHideOrigWallpaperUnderCover(
+                HyperLightCompat.isBuiltInActive(),
+                coverVisible,
+                finalAlpha,
+                sMode != Mode.IDLE,
+                hasBitmap);
+        int wantOrigVis = hideOrig ? View.INVISIBLE : View.VISIBLE;
+        if (orig.getVisibility() != wantOrigVis) {
+            orig.setVisibility(wantOrigVis);
+        }
+    }
+
+    private static void restoreOrigWallpaperVisibility() {
+        ImageView orig = sOrigIv == null ? null : sOrigIv.get();
+        if (orig != null && orig.getVisibility() != View.VISIBLE) {
+            orig.setVisibility(View.VISIBLE);
         }
     }
 
@@ -487,12 +717,152 @@ final class HyperLightBackdrop {
     }
 
     private static void triggerGlassRefresh() {
-        Main.startBlurSync("hyperlight-cover");
+        // Built-in LockShade owns its local backdrop window in SystemUI (no cross-process
+        // wallpaper player rebuild), so a short 48ms resample pulse suffices without 1.4s redraw churn.
+        if (HyperLightCompat.isBuiltInActive()) {
+            Main.startBlurSync("hyperlight-cover", 48L);
+        } else {
+            Main.startBlurSync("hyperlight-cover");
+        }
         View c = Main.sContainer;
         if (c != null) {
             View root = c.getRootView();
             if (root != null) root.invalidate();
         }
+    }
+
+    static void syncVideoState() {
+        boolean isFull = Settings.COVER_STYLE.get().mode == CoverCardStyle.FULL;
+        boolean deferUntilOpen = HyperLightCompat.isBuiltInActive()
+                && !com.os4.musiccover.shade.LockShadeController.isSettledOpen();
+        boolean want = sMode != Mode.EXIT
+                && sMode != Mode.SWAP
+                && !deferUntilOpen
+                && CompatVideo.shouldPlayFullMotion(
+                        HyperLightCompat.active(),
+                        Main.sCoverMode,
+                        Settings.MOTION_SHADE.on(),
+                        isFull,
+                        Main.screenOnCached(),
+                        readHostAlpha());
+        CompatVideo.setFrost(LockLyrics.blurWanted());
+        CompatVideo.want(want);
+        if (!CompatVideo.hasSource()
+                && !CompatVideo.loaded()
+                && !CompatVideo.hasDirectFrame()
+                && CompatVideo.frame() == null
+                && sVideoAlpha <= 0f) {
+            hideVideoSurfaceView();
+            return;
+        }
+        if (want && isDirectVideoSurfaceAllowed()) {
+            ViewGroup host = sHostContainer != null ? sHostContainer.get() : null;
+            if (sVideoSurfaceView == null && host != null) {
+                ensureVideoSurfaceMounted(host);
+            }
+            SurfaceView sv = sVideoSurfaceView;
+            if (sv != null) {
+                if (sv.getVisibility() != View.VISIBLE) {
+                    sv.setAlpha(CompatVideo.hasDirectFrame()
+                            ? clamp01(combinedAlpha(readHostAlpha(), sCoverAlpha) * sVideoAlpha)
+                            : 0f);
+                    sv.setVisibility(View.VISIBLE);
+                }
+                if (CompatVideo.hasDirectFrame()) {
+                    onDirectVideoReady();
+                }
+            }
+        } else {
+            hideVideoSurfaceView();
+        }
+        if (!want && !CompatVideo.hasDirectFrame() && CompatVideo.frame() == null) {
+            stopVideoFade();
+            sVideoAlpha = 0f;
+        }
+    }
+
+    static void onDirectVideoReady() {
+        SurfaceView sv = sVideoSurfaceView;
+        if (sv == null || sv.getVisibility() != View.VISIBLE
+                || !CompatVideo.hasDirectFrame() || !isDirectVideoSurfaceAllowed()) {
+            return;
+        }
+        if (sMode != Mode.SWAP && sMode != Mode.EXIT) {
+            if (sVideoAlpha < 1f) {
+                if (!sVideoFadeScheduled) {
+                    sVideoFadeAt = SystemClock.uptimeMillis();
+                    sVideoFadeScheduled = true;
+                    Gen.frame(VIDEO_FADE_FRAME);
+                }
+            } else {
+                syncVideoSurfaceAlpha(true, combinedAlpha(readHostAlpha(), sCoverAlpha));
+            }
+        }
+    }
+
+    static void onVideoFrame() {
+        if (CompatVideo.isDirectMode()) return;
+        CompatCoverView v = sView;
+        if (v == null) return;
+        Bitmap frame = CompatVideo.frame();
+        if (frame == null || frame.isRecycled()) {
+            stopVideoFade();
+            if (sVideoAlpha > 0f) {
+                sVideoAlpha = 0f;
+                v.invalidate();
+            }
+            return;
+        }
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (sMode != Mode.SWAP && sVideoAlpha < 1f) {
+            if (!sVideoFadeScheduled) {
+                sVideoFadeAt = SystemClock.uptimeMillis();
+                sVideoFadeScheduled = true;
+                Gen.frame(VIDEO_FADE_FRAME);
+            }
+        }
+        v.invalidate();
+    }
+
+    private static void stepVideoFade() {
+        boolean direct = CompatVideo.hasDirectFrame();
+        CompatCoverView v = sView;
+        SurfaceView sv = sVideoSurfaceView;
+        Bitmap frame = direct ? null : CompatVideo.frame();
+        if (sMode == Mode.SWAP || sMode == Mode.EXIT) {
+            sVideoFadeAt = 0L;
+            return;
+        }
+        if (direct) {
+            if (sv == null || sv.getVisibility() != View.VISIBLE) {
+                sVideoFadeAt = 0L;
+                return;
+            }
+        } else if (v == null || v.getVisibility() != View.VISIBLE || frame == null || frame.isRecycled()) {
+            sVideoFadeAt = 0L;
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        float dt = sVideoFadeAt == 0L ? 16f : Math.min(50f, Math.max(1f, now - sVideoFadeAt));
+        sVideoFadeAt = now;
+        sVideoAlpha = CompatVideo.stepLinear(sVideoAlpha, 1f, dt, VIDEO_FADE_MS);
+        if (direct) {
+            syncVideoSurfaceAlpha(true, combinedAlpha(readHostAlpha(), sCoverAlpha));
+        } else {
+            v.invalidate();
+        }
+        if (sVideoAlpha < 1f && !sVideoFadeScheduled) {
+            sVideoFadeScheduled = true;
+            Gen.frame(VIDEO_FADE_FRAME);
+        }
+    }
+
+    private static void stopVideoFade() {
+        if (sVideoFadeScheduled) {
+            Gen.unframe(VIDEO_FADE_FRAME);
+            sVideoFadeScheduled = false;
+        }
+        sVideoFadeAt = 0L;
     }
 
     // ------------------------------------------------------------------ host mounting
@@ -526,6 +896,9 @@ final class HyperLightBackdrop {
             }
             v = new CompatCoverView(hl.container.getContext());
             sView = v;
+            CompatVideo.setOnFrameListener(HyperLightBackdrop::onVideoFrame);
+            CompatVideo.setOnDirectReadyListener(HyperLightBackdrop::onDirectVideoReady);
+            CompatVideo.setOnSourceChangedListener(HyperLightBackdrop::syncVideoState);
         } else if (v.getParent() instanceof ViewGroup && v.getParent() != hl.container) {
             try {
                 ((ViewGroup) v.getParent()).removeView(v);
@@ -574,6 +947,9 @@ final class HyperLightBackdrop {
         sFallbackWm = null;
         sHostContainer = new WeakReference<>(hl.container);
         sOrigIv = hl.origIv == null ? null : new WeakReference<>(hl.origIv);
+        if (sVideoSurfaceView != null && sVideoSurfaceView.getParent() != hl.container) {
+            detachVideoSurfaceView();
+        }
     }
 
     private static void migrateFallbackToHost(HostMatch hl) {
@@ -656,6 +1032,9 @@ final class HyperLightBackdrop {
             wm.addView(v, lp);
             Gen.ownWindow(wm, v);
             sView = v;
+            CompatVideo.setOnFrameListener(HyperLightBackdrop::onVideoFrame);
+            CompatVideo.setOnDirectReadyListener(HyperLightBackdrop::onDirectVideoReady);
+            CompatVideo.setOnSourceChangedListener(HyperLightBackdrop::syncVideoState);
             sFallbackWm = wm;
             sUsingFallbackWindow = true;
             sHostContainer = null;
@@ -790,13 +1169,36 @@ final class HyperLightBackdrop {
         }
 
         @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w > 0 && h > 0) {
+                CompatVideo.setViewport(w, h);
+            }
+        }
+
+        @Override
+        public boolean isOpaque() {
+            return getVisibility() == View.VISIBLE
+                    && getAlpha() >= 0.999f
+                    && currBitmap != null
+                    && !currBitmap.isRecycled();
+        }
+
+        @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            if (prevBitmap != null && !prevBitmap.isRecycled() && swapAlpha < 0.999f) {
-                drawCenterCrop(canvas, prevBitmap, 255);
-                drawCenterCrop(canvas, currBitmap, Math.round(clamp01(swapAlpha) * 255f));
-            } else {
-                drawCenterCrop(canvas, currBitmap, 255);
+            Bitmap vf = CompatVideo.frame();
+            boolean hasLiveVideo = vf != null && !vf.isRecycled() && sVideoAlpha > EPS && sMode != Mode.SWAP;
+            if (!shouldSkipStaticUnderVideo(hasLiveVideo, sVideoAlpha, sMode == Mode.SWAP)) {
+                if (prevBitmap != null && !prevBitmap.isRecycled() && swapAlpha < 0.999f) {
+                    drawCenterCrop(canvas, prevBitmap, 255);
+                    drawCenterCrop(canvas, currBitmap, Math.round(clamp01(swapAlpha) * 255f));
+                } else {
+                    drawCenterCrop(canvas, currBitmap, 255);
+                }
+            }
+            if (hasLiveVideo) {
+                drawCenterCrop(canvas, vf, Math.round(clamp01(sVideoAlpha) * 255f));
             }
         }
 

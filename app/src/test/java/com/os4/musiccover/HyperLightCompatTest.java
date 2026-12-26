@@ -6,6 +6,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import com.os4.musiccover.clock.ClockCollapse;
+import com.os4.musiccover.cover.CompatVideo;
+import com.os4.musiccover.cover.MotionCover;
 import com.os4.musiccover.wallpaper.WallpaperFade;
 
 import org.junit.Test;
@@ -137,9 +139,128 @@ public class HyperLightCompatTest {
     }
 
     @Test
-    public void landscapeLeftBoundsRespectDisplayCutouts() {
-        assertArrayEquals(new int[]{0, 1200}, HyperLightCompat.landscapeLeftBounds(2400, 0, 0));
-        assertArrayEquals(new int[]{120, 1260}, HyperLightCompat.landscapeLeftBounds(2400, 120, 0));
-        assertArrayEquals(new int[]{0, 1140}, HyperLightCompat.landscapeLeftBounds(2400, 0, 120));
+    public void compatVideoOutputSizePreservesAspectAndEvenBounds() {
+        // Portrait phone (1200x2670) capped at 1600 long side -> even dimensions preserving aspect.
+        int[] phone = CompatVideo.computeOutputSize(1200, 2670, 1600);
+        assertEquals(1600, phone[1]);
+        assertEquals(0, phone[0] % 2);
+        assertEquals(0, phone[1] % 2);
+        assertEquals(1200f / 2670f, phone[0] / (float) phone[1], 0.005f);
+
+        // Landscape tablet (3048x2032) capped at 1600 long side.
+        int[] tablet = CompatVideo.computeOutputSize(3048, 2032, 1600);
+        assertEquals(1600, tablet[0]);
+        assertEquals(0, tablet[0] % 2);
+        assertEquals(0, tablet[1] % 2);
+        assertEquals(3048f / 2032f, tablet[0] / (float) tablet[1], 0.005f);
+
+        // Smaller than cap keeps native even dimensions.
+        int[] small = CompatVideo.computeOutputSize(720, 1280, 1600);
+        assertArrayEquals(new int[]{720, 1280}, small);
+    }
+
+    @Test
+    public void compatVideoPlayGateRequiresFullStyleActiveAndVisible() {
+        assertTrue(CompatVideo.shouldPlayFullMotion(true, true, true, true, true, 0.5f));
+        assertFalse(CompatVideo.shouldPlayFullMotion(false, true, true, true, true, 1f));
+        assertFalse(CompatVideo.shouldPlayFullMotion(true, false, true, true, true, 1f));
+        assertFalse(CompatVideo.shouldPlayFullMotion(true, true, false, true, true, 1f));
+        assertFalse(CompatVideo.shouldPlayFullMotion(true, true, true, false, true, 1f));
+        assertFalse(CompatVideo.shouldPlayFullMotion(true, true, true, true, false, 1f));
+        assertFalse(CompatVideo.shouldPlayFullMotion(true, true, true, true, true, 0.05f));
+
+        // Small blur target keeps portrait at 48w and landscape at 224h (matching CoverCompose & WallpaperVideo).
+        int[] portraitSmall = CompatVideo.computeSmallBlurSize(720, 1600);
+        assertEquals(48, portraitSmall[0]);
+        assertEquals(107, portraitSmall[1]);
+        int[] landscapeSmall = CompatVideo.computeSmallBlurSize(1600, 1066);
+        assertEquals(336, landscapeSmall[0]);
+        assertEquals(224, landscapeSmall[1]);
+    }
+
+    @Test
+    public void backdropOcclusionPoliciesSkipCoveredWallpaperAndStaticCover() {
+        assertTrue(HyperLightBackdrop.shouldHideOrigWallpaperUnderCover(true, true, 1f, false, true));
+        assertFalse(HyperLightBackdrop.shouldHideOrigWallpaperUnderCover(false, true, 1f, false, true));
+        assertFalse(HyperLightBackdrop.shouldHideOrigWallpaperUnderCover(true, false, 1f, false, true));
+        assertFalse(HyperLightBackdrop.shouldHideOrigWallpaperUnderCover(true, true, 0.9f, false, true));
+        assertFalse(HyperLightBackdrop.shouldHideOrigWallpaperUnderCover(true, true, 1f, true, true));
+        assertFalse(HyperLightBackdrop.shouldHideOrigWallpaperUnderCover(true, true, 1f, false, false));
+
+        assertTrue(HyperLightBackdrop.shouldSkipStaticUnderVideo(true, 1f, false));
+        assertTrue(HyperLightBackdrop.shouldSkipStaticUnderVideo(true, 0.9995f, false));
+        assertFalse(HyperLightBackdrop.shouldSkipStaticUnderVideo(true, 0.8f, false));
+        assertFalse(HyperLightBackdrop.shouldSkipStaticUnderVideo(false, 1f, false));
+        assertFalse(HyperLightBackdrop.shouldSkipStaticUnderVideo(true, 1f, true));
+
+        // Both Soft Glass and Classic Blur defer direct SurfaceView until settled OPEN to avoid mid-pull relayout flicker.
+        assertFalse(HyperLightBackdrop.canShowDirectVideoSurface(true, false, false, false));
+        assertTrue(HyperLightBackdrop.canShowDirectVideoSurface(true, false, false, true));
+        assertFalse(HyperLightBackdrop.canShowDirectVideoSurface(true, false, true, false));
+        assertTrue(HyperLightBackdrop.canShowDirectVideoSurface(true, false, true, true));
+        assertFalse(HyperLightBackdrop.canShowDirectVideoSurface(false, false, false, true));
+        assertFalse(HyperLightBackdrop.canShowDirectVideoSurface(true, true, false, true));
+    }
+
+    @Test
+    public void compatVideoLinearStepClampsAndConverges() {
+        assertEquals(0.5f, CompatVideo.stepLinear(0f, 1f, 140f, 280f), 1e-4f);
+        assertEquals(1f, CompatVideo.stepLinear(0.8f, 1f, 200f, 280f), 1e-4f);
+        assertEquals(0.5f, CompatVideo.stepLinear(1f, 0f, 175f, 350f), 1e-4f);
+        assertEquals(0f, CompatVideo.stepLinear(0.1f, 0f, 200f, 350f), 1e-4f);
+        assertEquals(1f, CompatVideo.stepLinear(0f, 1f, 16f, 0f), 1e-4f);
+    }
+
+    @Test
+    public void builtInPreDrawSuppressionAndFrameDirtyChecksSkipRedundantPushes() {
+        assertTrue(HyperLightCompat.shouldSuppressPreDrawWatcher(true, false));
+        assertTrue(HyperLightCompat.shouldSuppressPreDrawWatcher(false, true));
+        assertTrue(HyperLightCompat.shouldSuppressPreDrawWatcher(true, true));
+        assertFalse(HyperLightCompat.shouldSuppressPreDrawWatcher(false, false));
+
+        // First frame always dispatches; identical steady-state frame skips.
+        assertTrue(HyperLightCompat.shouldDispatchBuiltInFrame(
+                false, 0f, 0f, 1f, 2400, 1f, 0f, 0f, 1f, 2400, 1f));
+        assertFalse(HyperLightCompat.shouldDispatchBuiltInFrame(
+                true, 0f, 0f, 1f, 2400, 1f, 0f, 0f, 1f, 2400, 1f));
+        // Sub-threshold jitter skips unless crossing exact 0f/1f endpoint.
+        assertFalse(HyperLightCompat.shouldDispatchBuiltInFrame(
+                true, 10f, -500f, 0.5f, 2400, 0.5f, 10.005f, -500.005f, 0.5001f, 2400, 0.5001f));
+        assertTrue(HyperLightCompat.shouldDispatchBuiltInFrame(
+                true, 0f, -0.005f, 1f, 2400, 1f, 0f, 0f, 1f, 2400, 1f));
+        assertTrue(HyperLightCompat.shouldDispatchBuiltInFrame(
+                true, 0f, 0f, 1f, 2400, 0.9998f, 0f, 0f, 1f, 2400, 1f));
+        assertTrue(HyperLightCompat.shouldDispatchBuiltInFrame(
+                true, 0f, 0f, 1f, 2400, 1f, 0f, 0f, 1f, 2600, 1f));
+
+        // During drag-down with backdropAlpha fixed at 0f, cover alpha sync skips every frame.
+        assertFalse(HyperLightCompat.shouldSyncBackdropAlpha(true, 0f, 0f));
+        assertTrue(HyperLightCompat.shouldSyncBackdropAlpha(false, 0f, 0f));
+        assertTrue(HyperLightCompat.shouldSyncBackdropAlpha(true, 0f, 0.02f));
+        assertTrue(HyperLightCompat.shouldSyncBackdropAlpha(true, 0.9998f, 1f));
+    }
+
+    @Test
+    public void motionCoverSplitFetchGateRespectsLockAndShadeSeparately() {
+        // Defaults: lock screen motion cover enabled, notification shade motion cover disabled.
+        assertTrue(SettingSpec.MOTION.defBool);
+        assertFalse(SettingSpec.MOTION_SHADE.defBool);
+
+        // Full-screen cover without video wallpaper: either lock or active shade triggers fetch.
+        assertTrue(MotionCover.shouldFetchVideo(false, true, false, false, false));
+        assertTrue(MotionCover.shouldFetchVideo(false, false, true, false, true));
+        assertFalse(MotionCover.shouldFetchVideo(false, false, true, false, false));
+        assertFalse(MotionCover.shouldFetchVideo(false, false, false, false, true));
+
+        // Full-screen cover with video lock wallpaper: only shade motion with LockShade enabled fetches.
+        assertFalse(MotionCover.shouldFetchVideo(false, true, false, true, true));
+        assertTrue(MotionCover.shouldFetchVideo(false, false, true, true, true));
+        assertFalse(MotionCover.shouldFetchVideo(false, true, true, true, false));
+
+        // Square card cover: lock motion works even with video wallpaper; shade motion requires LockShade.
+        assertTrue(MotionCover.shouldFetchVideo(true, true, false, true, false));
+        assertTrue(MotionCover.shouldFetchVideo(true, false, true, true, true));
+        assertFalse(MotionCover.shouldFetchVideo(true, false, true, false, false));
+        assertFalse(MotionCover.shouldFetchVideo(true, false, false, false, true));
     }
 }

@@ -700,17 +700,6 @@ public final class CoverCardLayer extends View implements Choreographer.FrameCal
         int[] loc = tmpLoc;
         getLocationOnScreen(loc);
         float density = getResources().getDisplayMetrics().density;
-        if (HyperLightCompat.isLandscape()) {
-            // HyperLight splits landscape into clock (left) and notifications/media (right), so
-            // confine the square cover to the left column below the clock.
-            int[] col = HyperLightCompat.landscapeLeftColumn();
-            float colW = col[1] - col[0];
-            float safeBottom = Math.max(getHeight() * 0.45f, getHeight() - 32f * density);
-            CoverCardStyle.Rect r = style.place(colW, getHeight(), density,
-                    clock - loc[1], safeBottom);
-            return r == null ? null : new CoverCardStyle.Rect(
-                    r.x + col[0] - loc[0] + HyperLightCompat.rootTranslationX(), r.y, r.side);
-        }
         return style.place(getWidth(), getHeight(), density,
                 clock - loc[1], media - loc[1]);
     }
@@ -1291,7 +1280,10 @@ public final class CoverCardLayer extends View implements Choreographer.FrameCal
     private boolean followVideo(boolean visible, ClockCollapse.Phase phase, boolean inAod,
                                 float dt) {
         boolean suppressed = CoverMorphLayer.cardSuppressed();
-        boolean settled = CardVideo.loaded() && visible && phase == ClockCollapse.Phase.ON
+        boolean motionAllowed = HyperLightCompat.active()
+                ? Settings.MOTION_SHADE.on()
+                : Settings.MOTION.on();
+        boolean settled = motionAllowed && CardVideo.loaded() && visible && phase == ClockCollapse.Phase.ON
                 && !afterBigClock && !inAod && !suppressed && opacity > 0f && current != null;
         CardVideo.want(settled);
         if (suppressed) videoAlpha = 0f;

@@ -10,6 +10,7 @@ import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.Settings;
 import com.os4.musiccover.Xp;
+import com.os4.musiccover.material.HyperLightSfgBridge;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -148,7 +149,14 @@ public final class LockShadeHooks {
                     }
                     return chain.proceed();
                 });
-                count += 2;
+                Xp.hookAll("sysui.lockshade.npvc_expand_notif", npvc, "expandToNotifications", chain -> {
+                    if (LockShadeController.isActive()
+                            || LockShadeController.onAnimateExpandNotificationsPanel()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                count += 3;
             }
         } catch (Throwable t) {
             Xp.w(TAG + "NPVC hook failed: " + t);
@@ -242,7 +250,28 @@ public final class LockShadeHooks {
                     }
                     return chain.proceed();
                 });
-                count += 2;
+                Xp.hookAll("sysui.lockshade.npec_show", expandCtrl, "show", chain -> {
+                    LockShadeController.noteExpandController(chain.getThisObject());
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                Xp.hookAll("sysui.lockshade.npec_hide", expandCtrl, "hide", chain -> {
+                    LockShadeController.noteExpandController(chain.getThisObject());
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                Xp.hookAll("sysui.lockshade.npec_expand_finish", expandCtrl, "onExpandFinish", chain -> {
+                    LockShadeController.noteExpandController(chain.getThisObject());
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                count += 5;
             }
         } catch (Throwable t) {
             Xp.w(TAG + "NotificationPanelExpandController hook failed: " + t);
@@ -315,27 +344,133 @@ public final class LockShadeHooks {
             Class<?> animObj = LockShadeReflection.sysui(cl, "shade.MiuiPanelAnimValueObjectImpl");
             if (animObj != null) {
                 Xp.hookAll("sysui.lockshade.panel_anim_visible", animObj, "changeVisible", chain -> {
-                    if (!LockShadeController.isRestoringHost() && LockShadeController.isSpoofingKeyguard()
-                            && !Main.realKeyguardLocked() && !Main.bouncerShown()
-                            && (!LockShadeController.isControlCenterAppearing() || LockShadeController.isControlCenterSwitching())) {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
                         java.util.List<Object> a = chain.getArgs();
-                        if (a.size() >= 4 && Boolean.FALSE.equals(a.get(2)) && a.get(3) instanceof Boolean) {
-                            Object targetView = LockShadeReflection.getObj(chain.getThisObject(), "view");
-                            if (targetView instanceof View
-                                    && LockShadeController.isNsslOrAncestor((View) targetView)) {
-                                Object[] args = a.toArray();
-                                args[2] = Boolean.TRUE;
-                                args[3] = Boolean.FALSE;
-                                return chain.proceed(args);
+                        if (a.size() >= 4 && a.get(2) instanceof Boolean && a.get(3) instanceof Boolean) {
+                            boolean show = (Boolean) a.get(2);
+                            boolean animate = (Boolean) a.get(3);
+                            if (!show || animate) {
+                                Object targetView = LockShadeReflection.getObj(chain.getThisObject(), "view");
+                                if (targetView instanceof View
+                                        && LockShadeController.isNsslOrAncestor((View) targetView)) {
+                                    Object[] args = a.toArray();
+                                    args[2] = Boolean.TRUE;
+                                    args[3] = Boolean.FALSE;
+                                    return chain.proceed(args);
+                                }
                             }
                         }
                     }
                     return chain.proceed();
                 });
-                count++;
+                Xp.hookAll("sysui.lockshade.panel_anim_expand", animObj, "changeExpand", chain -> {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                Xp.hookAll("sysui.lockshade.panel_anim_reset", animObj, "resetAnimValue", chain -> {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        Object self = chain.getThisObject();
+                        LockShadeReflection.setBool(self, "isVisibleAnimRunning", false);
+                        LockShadeReflection.setBool(self, "isExpandAnimRunning", false);
+                    }
+                    return chain.proceed();
+                });
+                count += 3;
             }
         } catch (Throwable t) {
             Xp.w(TAG + "MiuiPanelAnimValueObjectImpl hook failed: " + t);
+        }
+
+        try {
+            Class<?> panelAnimCtrl = LockShadeReflection.sysui(
+                    cl, "shade.MiuiNotificationPanelAnimControllerImpl");
+            if (panelAnimCtrl != null) {
+                Xp.hookAll("sysui.lockshade.panel_anim_begin", panelAnimCtrl,
+                        "beginPanelExpandAnimation", chain -> {
+                            if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                                return null;
+                            }
+                            return chain.proceed();
+                        });
+                Xp.hookAll("sysui.lockshade.panel_anim_start_vis", panelAnimCtrl,
+                        "startPanelVisibleAnimation", chain -> {
+                            if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                                return null;
+                            }
+                            return chain.proceed();
+                        });
+                String expAnimMethod = findMethodNameByPrefix(panelAnimCtrl, "startPanelExpandAnimation");
+                if (expAnimMethod != null) {
+                    Xp.hookAll("sysui.lockshade.panel_anim_start_exp", panelAnimCtrl,
+                            expAnimMethod, chain -> {
+                                if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                                    return null;
+                                }
+                                return chain.proceed();
+                            });
+                    count++;
+                }
+                count += 2;
+            }
+        } catch (Throwable t) {
+            Xp.w(TAG + "MiuiNotificationPanelAnimControllerImpl hook failed: " + t);
+        }
+
+        try {
+            Class<?> expAnim = LockShadeReflection.sysui(cl, "shade.NotificationPanelExpansionAnimator");
+            String expMethod = findMethodNameByPrefix(expAnim, "updateExpansion");
+            if (expAnim != null && expMethod != null) {
+                Xp.hookAll("sysui.lockshade.panel_exp_anim", expAnim, expMethod, chain -> {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                count++;
+            }
+            Class<?> stretchAnim = LockShadeReflection.sysui(cl, "shade.NotificationPanelStretchAnimator");
+            String stretchMethod = findMethodNameByPrefix(stretchAnim, "updateStretch");
+            if (stretchAnim != null && stretchMethod != null) {
+                Xp.hookAll("sysui.lockshade.panel_stretch_anim", stretchAnim, stretchMethod, chain -> {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                count++;
+            }
+            Class<?> blurAnim = LockShadeReflection.sysui(cl, "shade.NotificationPanelBlurAnimator");
+            String blurMethod = findMethodNameByPrefix(blurAnim, "updateBlurRatio");
+            if (blurAnim != null && blurMethod != null) {
+                Xp.hookAll("sysui.lockshade.panel_blur_anim", blurAnim, blurMethod, chain -> {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                count++;
+            }
+            Class<?> headerCb = LockShadeReflection.sysui(
+                    cl, "controlcenter.shade.NotificationHeaderExpandController$notificationCallback$1");
+            if (headerCb != null) {
+                Xp.hookAll("sysui.lockshade.header_cb_appear", headerCb, "onAppearanceChanged", chain -> {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                Xp.hookAll("sysui.lockshade.header_cb_expand", headerCb, "onExpansionChanged", chain -> {
+                    if (LockShadeController.shouldSuppressStockPanelAnim()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                count += 2;
+            }
+        } catch (Throwable t) {
+            Xp.w(TAG + "Panel expansion/stretch/blur/header animator hooks failed: " + t);
         }
 
         try {
@@ -426,17 +561,6 @@ public final class LockShadeHooks {
                     }
                     return res;
                 });
-                Xp.hookAll("sysui.lockshade.nssl_min_scroll", nssl, "setMinScrollRange", chain -> {
-                    if (LockShadeLayout.isPortraitNoSinkActive()) {
-                        java.util.List<Object> a = chain.getArgs();
-                        if (!a.isEmpty() && a.get(0) instanceof Integer && ((Integer) a.get(0)) > 0) {
-                            Object[] args = a.toArray();
-                            args[0] = 0;
-                            return chain.proceed(args);
-                        }
-                    }
-                    return chain.proceed();
-                });
                 Xp.hookAll("sysui.lockshade.nssl_scrollable_region", nssl, "isInScrollableRegion", chain -> {
                     if (LockShadeController.isActive()) {
                         MotionEvent ev = chain.getArgs().size() > 0 && chain.getArgs().get(0) instanceof MotionEvent
@@ -448,21 +572,29 @@ public final class LockShadeHooks {
                     return chain.proceed();
                 });
                 Xp.hookAll("sysui.lockshade.nssl_top_padding", nssl, "updateTopPadding", chain -> {
-                    if (LockShadeLandscape.isActive() && LockShadeLandscape.notifTopPx() > 0f) {
+                    if (LockShadeController.isSuppressingStackEntryAnim()) {
+                        LockShadeReflection.setBool(chain.getThisObject(), "mAnimateNextTopPaddingChange", false);
                         java.util.List<Object> a = chain.getArgs();
-                        float topPx = LockShadeLandscape.notifTopPx();
-                        if (!a.isEmpty() && a.get(0) instanceof Float && ((Float) a.get(0)).floatValue() != topPx) {
-                            Object[] args = a.toArray();
-                            args[0] = topPx;
-                            return chain.proceed(args);
+                        if (a.size() >= 2 && Boolean.TRUE.equals(a.get(1))) {
+                            Object[] modified = a.toArray();
+                            modified[1] = Boolean.FALSE;
+                            return chain.proceed(modified);
                         }
                     }
                     return chain.proceed();
                 });
-                Xp.hookAll("sysui.lockshade.nssl_scroll_range", nssl, "getScrollRange", chain -> {
-                    if (LockShadeLandscape.isActive() && chain.getThisObject() instanceof View) {
-                        Integer range = LockShadeLandscape.computeLiveScrollRange((View) chain.getThisObject());
-                        if (range != null) return range;
+                Xp.hookAll("sysui.lockshade.nssl_update_children", nssl, "updateChildren", chain -> {
+                    if (LockShadeController.isSuppressingStackEntryAnim()) {
+                        LockShadeController.suppressNsslChildrenAnimation(chain.getThisObject());
+                    }
+                    return chain.proceed();
+                });
+                Xp.hookAll("sysui.lockshade.nssl_start_anim_state", nssl, "startAnimationToState", chain -> {
+                    if (LockShadeController.isSuppressingStackEntryAnim()) {
+                        Object self = chain.getThisObject();
+                        LockShadeController.suppressNsslChildrenAnimation(self);
+                        LockShadeReflection.callOrNull(self, "applyCurrentState");
+                        return null;
                     }
                     return chain.proceed();
                 });
@@ -470,24 +602,6 @@ public final class LockShadeHooks {
             } catch (Throwable t) {
                 Xp.w(TAG + "NSSL hooks failed: " + t);
             }
-        }
-
-        try {
-            Class<?> nsslCtrlInj = LockShadeReflection.sysui(
-                    cl, "statusbar.notification.stack.NotificationStackScrollLayoutControllerInjectorImpl");
-            if (nsslCtrlInj != null) {
-                Xp.hookAll("sysui.lockshade.nssli_stacking_bottom", nsslCtrlInj,
-                        "updateStackingBottomForMiui", chain -> {
-                            Object res = chain.proceed();
-                            if (LockShadeLandscape.isActive()) {
-                                LockShadeLandscape.onHostStackingBottomUpdated(chain.getThisObject());
-                            }
-                            return res;
-                        });
-                count++;
-            }
-        } catch (Throwable t) {
-            Xp.w(TAG + "NSSLControllerInjectorImpl hook failed: " + t);
         }
 
         try {
@@ -578,6 +692,27 @@ public final class LockShadeHooks {
             }
         } catch (Throwable t) {
             Xp.w(TAG + "StackScrollAlgorithm hook failed: " + t);
+        }
+
+        try {
+            Class<?> ssaInj = LockShadeReflection.sysui(
+                    cl, "statusbar.notification.stack.StackStateAnimatorInjector");
+            if (ssaInj != null && hasMethod(ssaInj, "applyWithoutAnimation")) {
+                Xp.hookAll("sysui.lockshade.ssa_apply_no_anim", ssaInj,
+                        "applyWithoutAnimation", chain -> {
+                            if (LockShadeController.isSuppressingStackEntryAnim()) {
+                                java.util.List<Object> a = chain.getArgs();
+                                if (a.size() >= 2 && a.get(0) instanceof View && a.get(1) != null) {
+                                    LockShadeReflection.callOrNull(a.get(1), "applyToView", a.get(0));
+                                    return Boolean.TRUE;
+                                }
+                            }
+                            return chain.proceed();
+                        });
+                count++;
+            }
+        } catch (Throwable t) {
+            Xp.w(TAG + "StackStateAnimatorInjector hook failed: " + t);
         }
 
         return count;
@@ -811,37 +946,70 @@ public final class LockShadeHooks {
                 count++;
             }
 
+            Class<?> notifUtil = LockShadeReflection.sysui(
+                    cl, "statusbar.notification.utils.NotificationUtil");
+            if (notifUtil != null) {
+                Xp.hookAll("sysui.lockshade.notif_element_blend", notifUtil, "applyElementViewBlend",
+                        XposedInterface.PRIORITY_HIGHEST, chain -> {
+                            if (LockShadeController.isActive()
+                                    && !Main.realKeyguardLocked()
+                                    && !LockShadeMaterial.isApplyingOwnMaterial()
+                                    && HyperLightSfgBridge.isApiMaterialActive()) {
+                                Object[] args = chain.getArgs().toArray();
+                                if (LockShadeMaterial.onApplyElementViewBlendBefore(args)) {
+                                    return chain.proceed(args);
+                                }
+                            }
+                            return chain.proceed();
+                        });
+                count++;
+            }
+
             try {
                 Xp.hookAll("sysui.lockshade.view_miglass_tag", View.class, "setMiGlass",
                         XposedInterface.PRIORITY_HIGHEST, chain -> {
-                            Object self = chain.getThisObject();
-                            if (self instanceof View
-                                    && LockShadeController.isActive()
-                                    && !Main.realKeyguardLocked()) {
-                                View v = (View) self;
-                                if (LockShadeMaterial.shouldTagForHyperLightLockscreenGlass(v)) {
-                                    float[] inParams = null;
-                                    java.util.List<Object> args = chain.getArgs();
-                                    if (args != null) {
-                                        for (Object a : args) {
-                                            if (a instanceof float[]) {
-                                                inParams = (float[]) a;
-                                                break;
+                            if (LockShadeController.isActive() && !Main.realKeyguardLocked()) {
+                                Object self = chain.getThisObject();
+                                if (self instanceof View) {
+                                    View v = (View) self;
+                                    if (HyperLightSfgBridge.isApiMaterialActive()) {
+                                        if (!LockShadeMaterial.isApplyingOwnMaterial()
+                                                && LockShadeMaterial.isNotificationMaterialTarget(v)) {
+                                            Object[] args = chain.getArgs().toArray();
+                                            int action = LockShadeMaterial.onSfgViewSetMiGlassBefore(v, args);
+                                            if (action == LockShadeMaterial.SFG_VIEW_GLASS_BLOCK_STALE) {
+                                                return null;
+                                            }
+                                            if (action == LockShadeMaterial.SFG_VIEW_GLASS_TUNE_DIRECT) {
+                                                return chain.proceed(args);
                                             }
                                         }
-                                    }
-                                    Object prevTag = v.getTag();
-                                    boolean setTag = !LockShadeMaterial.HYPERLIGHT_LOCKSCREEN_GLASS_TAG.equals(prevTag);
-                                    if (setTag) {
-                                        v.setTag(LockShadeMaterial.HYPERLIGHT_LOCKSCREEN_GLASS_TAG);
-                                    }
-                                    LockShadeMaterial.beginViewSetMiGlass(v, inParams);
-                                    try {
-                                        return chain.proceed();
-                                    } finally {
-                                        LockShadeMaterial.endViewSetMiGlass();
+                                    } else if (HyperLightSfgBridge.isLegacyCompatActive()
+                                            && LockShadeMaterial.shouldTagForHyperLightLockscreenGlass(v)) {
+                                        float[] inParams = null;
+                                        java.util.List<Object> args = chain.getArgs();
+                                        if (args != null) {
+                                            for (int i = 0, n = args.size(); i < n; i++) {
+                                                Object a = args.get(i);
+                                                if (a instanceof float[]) {
+                                                    inParams = (float[]) a;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        Object prevTag = v.getTag();
+                                        boolean setTag = !LockShadeMaterial.HYPERLIGHT_LOCKSCREEN_GLASS_TAG.equals(prevTag);
                                         if (setTag) {
-                                            v.setTag(prevTag);
+                                            v.setTag(LockShadeMaterial.HYPERLIGHT_LOCKSCREEN_GLASS_TAG);
+                                        }
+                                        LockShadeMaterial.beginViewSetMiGlass(v, inParams);
+                                        try {
+                                            return chain.proceed();
+                                        } finally {
+                                            LockShadeMaterial.endViewSetMiGlass();
+                                            if (setTag) {
+                                                v.setTag(prevTag);
+                                            }
                                         }
                                     }
                                 }
@@ -856,15 +1024,20 @@ public final class LockShadeHooks {
             try {
                 Xp.hookAll("sysui.lockshade.view_miglass_guard", View.class, "setMiGlass",
                         XposedInterface.PRIORITY_LOWEST, chain -> {
-                            if (LockShadeController.isActive()
-                                    && !Main.realKeyguardLocked()) {
+                            if (LockShadeController.isActive() && !Main.realKeyguardLocked()) {
                                 Object self = chain.getThisObject();
                                 if (self instanceof View
                                         && LockShadeMaterial.isNotificationMaterialTarget((View) self)) {
-                                    java.util.List<Object> rawArgs = chain.getArgs();
-                                    Object[] args = rawArgs != null ? rawArgs.toArray() : null;
-                                    if (LockShadeMaterial.shouldBlockPostHyperLightViewSetMiGlass((View) self, args)) {
-                                        return null;
+                                    if (HyperLightSfgBridge.isApiMaterialActive()) {
+                                        if (LockShadeMaterial.shouldBlockPostSfgViewSetMiGlass(
+                                                (View) self, chain.getArgs())) {
+                                            return null;
+                                        }
+                                    } else if (HyperLightSfgBridge.isLegacyCompatActive()) {
+                                        if (LockShadeMaterial.shouldBlockPostHyperLightViewSetMiGlass(
+                                                (View) self, chain.getArgs())) {
+                                            return null;
+                                        }
                                     }
                                 }
                             }
@@ -1058,11 +1231,13 @@ public final class LockShadeHooks {
             if (strm != null) {
                 Xp.hookAll("sysui.lockshade.shade_touch_region", strm,
                         "shouldMakeEntireScreenTouchable", chain -> {
-                            if (LockShadeController.isActive()
+                            if (!Main.realKeyguardLocked()
+                                    && LockShadeController.isActive()
                                     && !LockShadeState.shouldReleaseTouchableOnDismiss(
                                             LockShadeController.state(),
                                             LockShadeController.progress(),
-                                            LockShadeController.target())) {
+                                            LockShadeController.target(),
+                                            false)) {
                                 return Boolean.TRUE;
                             }
                             return chain.proceed();
@@ -1236,7 +1411,13 @@ public final class LockShadeHooks {
                     LockShadeController.noteSwitchController(chain.getThisObject());
                     return chain.proceed();
                 });
-                count += 3;
+                Xp.hookAll("sysui.lockshade.switch_ctrl_switchable", swCtrl, "isSwitchable", chain -> {
+                    if (LockShadeController.isActive() && LockShadeController.isTopRightCcPullMode()) {
+                        return Boolean.FALSE;
+                    }
+                    return chain.proceed();
+                });
+                count += 4;
             }
 
             Class<?> shadeWrapper = LockShadeReflection.miuiSysui(cl, "shade.NotificationShadeWrapper");
@@ -1254,7 +1435,7 @@ public final class LockShadeHooks {
                     return res;
                 });
                 Xp.hookAll("sysui.lockshade.shade_wrapper_expanded", shadeWrapper, "getExpanded", chain -> {
-                    if (LockShadeController.isActive()) {
+                    if (LockShadeController.isActive() && !LockShadeController.isTopRightCcPullMode()) {
                         return Boolean.TRUE;
                     }
                     return chain.proceed();
@@ -1267,7 +1448,7 @@ public final class LockShadeHooks {
                     return chain.proceed();
                 });
                 Xp.hookAll("sysui.lockshade.shade_wrapper_border", shadeWrapper, "getPanelBorder", chain -> {
-                    if (LockShadeController.isActive() && HyperLightCompat.isLandscape()) {
+                    if (LockShadeController.isActive() && LockShadeController.isScreenLandscape()) {
                         Object border = LockShadeController.nativeSwitchPanelBorder();
                         if (border != null) return border;
                     }
@@ -1287,6 +1468,9 @@ public final class LockShadeHooks {
                     if (LockShadeController.onNativeSwitchShow()) {
                         return null;
                     }
+                    LockShadeMaterial.onNativeUnlockedShadeShow(
+                            LockShadeController.currentNotificationContainer(),
+                            LockShadeController.currentNssl());
                     return chain.proceed();
                 });
                 Xp.hookAll("sysui.lockshade.shade_wrapper_hide", shadeWrapper, "switchHide", chain -> {
@@ -1296,7 +1480,14 @@ public final class LockShadeHooks {
                     }
                     return chain.proceed();
                 });
-                count += 7;
+                Xp.hookAll("sysui.lockshade.shade_wrapper_expand", shadeWrapper, "expand", chain -> {
+                    if (LockShadeController.isActive()
+                            || LockShadeController.onAnimateExpandNotificationsPanel()) {
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                count += 8;
             }
 
             Class<?> notifHandler = LockShadeReflection.miuiSysui(
@@ -1311,7 +1502,21 @@ public final class LockShadeHooks {
                     LockShadeController.onNativeSwitchTransXUpdated(chain.getThisObject());
                     return res;
                 });
-                count++;
+                Xp.hookAll("sysui.lockshade.switch_notif_trigger", notifHandler, "setTriggerAppeared", chain -> {
+                    if (LockShadeState.shouldSuppressSwitchTriggerAnim(
+                            LockShadeController.isActive(),
+                            LockShadeController.isControlCenterSwitching(),
+                            LockShadeController.isNativeSwitchDragging())) {
+                        java.util.List<Object> a = chain.getArgs();
+                        if (a.size() >= 2 && Boolean.TRUE.equals(a.get(1))) {
+                            Object[] args = a.toArray();
+                            args[1] = Boolean.FALSE;
+                            return chain.proceed(args);
+                        }
+                    }
+                    return chain.proceed();
+                });
+                count += 2;
             }
 
             deoptimizeAll(LockShadeReflection.miuiSysui(cl, "shade.ShadeSwitchControllerImpl$start$1"));
@@ -1320,7 +1525,9 @@ public final class LockShadeHooks {
                     cl, "shade.blur.ShadeBlurController$combinedBlurRatio$1");
             if (combinedBlur != null) {
                 Xp.hookAll("sysui.lockshade.shade_blur_ratio", combinedBlur, "invoke", chain -> {
-                    if (LockShadeController.isActive() && chain.getArgs().size() >= 4) {
+                    if (LockShadeController.isActive()
+                            && !LockShadeController.isTopRightCcPullMode()
+                            && chain.getArgs().size() >= 4) {
                         Object[] args = chain.getArgs().toArray();
                         args[0] = 0f;
                         args[2] = Boolean.TRUE;
@@ -1338,12 +1545,75 @@ public final class LockShadeHooks {
                 Xp.hookAll("sysui.lockshade.ctrl_blur_ratio", ctrlBlur, "invoke", chain -> {
                     if (LockShadeController.isActive()) {
                         java.util.List<Object> a = chain.getArgs();
+                        if (LockShadeController.isTopRightCcPullMode()) {
+                            // Fallback when miBlurOpen=false: spoof keyguardShowing=true (arg[3])
+                            // so ShadeWindowBlurControllerImpl blurs/fades viewsBelowCtrl like lockscreen.
+                            if (a.size() >= 4) {
+                                Object[] args = a.toArray();
+                                args[3] = Boolean.TRUE;
+                                return chain.proceed(args);
+                            }
+                            return chain.proceed();
+                        }
                         if (!a.isEmpty() && a.get(0) instanceof Number) {
+                            float orig = ((Number) a.get(0)).floatValue();
+                            if (orig == 0f) return chain.proceed();
+                            float prog = LockShadeController.nativeSwitchProgress();
+                            if (prog <= 0f) return chain.proceed();
                             Object[] args = a.toArray();
-                            float orig = ((Number) args[0]).floatValue();
-                            args[0] = orig * (1f - LockShadeController.nativeSwitchProgress());
+                            args[0] = orig * (1f - prog);
                             return chain.proceed(args);
                         }
+                    }
+                    return chain.proceed();
+                });
+                count++;
+            }
+
+            // HyperOS blend blur pipeline: on real lockscreen (isKeyguardShowing=true),
+            // start$4 suppresses bottom window blur (combined=0) while start$6 enables
+            // controlCenterBlurProvider on ControlCenterContainer itself so clock, notifications,
+            // cover, and wallpaper below CC all get native hardware blur + optical scale-down.
+            Class<?> blendCombined = LockShadeReflection.miuiSysui(
+                    cl, "shade.blur.ShadeBlendBlurControllerImpl$start$4");
+            if (blendCombined != null) {
+                Xp.hookAll("sysui.lockshade.blend_combined_blur", blendCombined, "invoke", chain -> {
+                    if (LockShadeController.isActive()
+                            && LockShadeController.isTopRightCcPullMode()
+                            && chain.getArgs().size() >= 5) {
+                        Object[] args = chain.getArgs().toArray();
+                        args[3] = Boolean.TRUE;
+                        return chain.proceed(args);
+                    }
+                    return chain.proceed();
+                });
+                count++;
+            }
+            Class<?> blendCtrl = LockShadeReflection.miuiSysui(
+                    cl, "shade.blur.ShadeBlendBlurControllerImpl$start$6");
+            if (blendCtrl != null) {
+                Xp.hookAll("sysui.lockshade.blend_ctrl_blur", blendCtrl, "invoke", chain -> {
+                    if (LockShadeController.isActive()
+                            && LockShadeController.isTopRightCcPullMode()
+                            && chain.getArgs().size() >= 3) {
+                        Object[] args = chain.getArgs().toArray();
+                        args[2] = Boolean.TRUE;
+                        return chain.proceed(args);
+                    }
+                    return chain.proceed();
+                });
+                count++;
+            }
+            Class<?> blendCtrlPass = LockShadeReflection.miuiSysui(
+                    cl, "shade.blur.ShadeBlendBlurControllerImpl$start$7");
+            if (blendCtrlPass != null) {
+                Xp.hookAll("sysui.lockshade.blend_ctrl_pass_blur", blendCtrlPass, "invoke", chain -> {
+                    if (LockShadeController.isActive()
+                            && LockShadeController.isTopRightCcPullMode()
+                            && chain.getArgs().size() >= 2) {
+                        Object[] args = chain.getArgs().toArray();
+                        args[0] = Boolean.TRUE;
+                        return chain.proceed(args);
                     }
                     return chain.proceed();
                 });
@@ -1417,20 +1687,7 @@ public final class LockShadeHooks {
 
     private static int hookNoSinkAndLayout(ClassLoader cl) {
         int count = 0;
-
-        try {
-            Class<?> clockInj = LockShadeReflection.keyguard(cl, "clock.KeyguardClockInjector");
-            if (clockInj != null) {
-                Xp.hookAllConstructors("sysui.lockshade.clock_injector_ctor", clockInj, chain -> {
-                    Object res = chain.proceed();
-                    LockShadeLayout.noteClockInjector(chain.getThisObject());
-                    return res;
-                });
-                count++;
-            }
-        } catch (Throwable t) {
-            Xp.w(TAG + "KeyguardClockInjector ctor hook failed: " + t);
-        }
+        LockShadeNoSink.initReflection(cl);
 
         try {
             Class<?> notifVm = findFirstClass(cl,
@@ -1466,11 +1723,26 @@ public final class LockShadeHooks {
         }
 
         try {
+            Class<?> faceMask = findFirstClass(cl,
+                    "com.miui.keyguard.biometrics.faceunlock.MiuiFaceMaskInteractor");
+            if (faceMask != null) {
+                Xp.hookAllConstructors("sysui.lockshade.face_mask_ctor", faceMask, chain -> {
+                    Object res = chain.proceed();
+                    LockShadeController.noteFaceMaskInteractor(chain.getThisObject());
+                    return res;
+                });
+                count++;
+            }
+        } catch (Throwable t) {
+            Xp.w(TAG + "MiuiFaceMaskInteractor ctor hook failed: " + t);
+        }
+
+        try {
             Class<?> rootView = LockShadeReflection.sysui(cl, "shade.NotificationShadeWindowView");
             if (rootView != null) {
                 Xp.hookAll("sysui.lockshade.root_cfg_changed", rootView, "onConfigurationChanged", chain -> {
                     Object res = chain.proceed();
-                    if (LockShadeController.isActive()) {
+                    if (LockShadeController.isActive() || LockShadeController.isPullOrArmed()) {
                         Configuration cfg = chain.getArgs().size() > 0 && chain.getArgs().get(0) instanceof Configuration
                                 ? (Configuration) chain.getArgs().get(0) : null;
                         LockShadeController.onHostConfigurationChanged(cfg);
@@ -1484,116 +1756,25 @@ public final class LockShadeHooks {
         }
 
         try {
-            Class<?> boundsVm = findFirstClass(cl,
-                    "com.miui.systemui.notification.view.viewmodel.NotificationContainerBoundsViewModel",
-                    "com.android.systemui.statusbar.notification.stack.ui.viewmodel.NotificationContainerBoundsViewModel");
-            if (boundsVm != null) {
-                Xp.hookAll("sysui.lockshade.bounds_vm_top", boundsVm,
-                        "computeNotifTopWithoutMinScrollRange", chain -> {
-                            if (LockShadeLandscape.isActive()) {
-                                float topPx = LockShadeLandscape.notifTopPx();
-                                if (topPx > 0f) return topPx;
-                            }
-                            boolean noSink = LockShadeLayout.isPortraitNoSinkActive();
-                            if (noSink) LockShadeLayout.enterFolmeSuppression();
-                            try {
-                                Object res = chain.proceed();
-                                if (noSink && res instanceof Float) {
-                                    float adjusted = LockShadeLayout.adjustNotifY((Float) res);
-                                    if (!Float.isNaN(adjusted)) return adjusted;
-                                }
-                                return res;
-                            } finally {
-                                if (noSink) LockShadeLayout.exitFolmeSuppression();
-                            }
-                        });
-                count++;
-            }
-        } catch (Throwable t) {
-            Xp.w(TAG + "NotificationContainerBoundsViewModel hook failed: " + t);
-        }
-
-        try {
-            Class<?> statusInfo = LockShadeReflection.miuiSysui(
-                    cl, "notification.view.KeyguardNotifStackStatusInfo");
-            if (statusInfo != null) {
-                Xp.hookAll("sysui.lockshade.stack_status_y", statusInfo,
-                        "calculateTargetYPosition", chain -> {
-                            if (LockShadeLandscape.isActive()) {
-                                float topPx = LockShadeLandscape.notifTopPx();
-                                if (topPx > 0f) return topPx;
-                            }
-                            boolean noSink = LockShadeLayout.isPortraitNoSinkActive();
-                            if (noSink) LockShadeLayout.enterFolmeSuppression();
-                            try {
-                                Object res = chain.proceed();
-                                if (noSink) {
-                                    if (res instanceof Float) return 0f;
-                                    if (res instanceof Integer) return 0;
-                                }
-                                return res;
-                            } finally {
-                                if (noSink) LockShadeLayout.exitFolmeSuppression();
-                            }
-                        });
-                count++;
-            }
-        } catch (Throwable t) {
-            Xp.w(TAG + "KeyguardNotifStackStatusInfo hook failed: " + t);
-        }
-
-        try {
             Class<?> sList = LockShadeReflection.miuiSysui(
                     cl, "notification.view.strategy.KeyguardNotificationListStateStrategy");
             if (sList != null) {
                 Xp.hookAll("sysui.lockshade.state_list", sList,
-                        "calculateTargetYPosition", LockShadeHooks::handleStateStrategyChain);
-                count++;
-            }
-            Class<?> sNumber = LockShadeReflection.miuiSysui(
-                    cl, "notification.view.strategy.KeyguardNotificationNumberStateStrategy");
-            if (sNumber != null) {
-                Xp.hookAll("sysui.lockshade.state_number", sNumber,
-                        "calculateTargetYPosition", LockShadeHooks::handleStateStrategyChain);
+                        "calculateTargetYPosition", LockShadeHooks::handleNoSinkStrategyChain);
                 count++;
             }
             Class<?> sStack = LockShadeReflection.miuiSysui(
                     cl, "notification.view.strategy.KeyguardNotificationStackStateStrategy");
             if (sStack != null) {
                 Xp.hookAll("sysui.lockshade.state_stack", sStack,
-                        "calculateTargetYPosition", LockShadeHooks::handleStateStrategyChain);
+                        "calculateTargetYPosition", LockShadeHooks::handleNoSinkStrategyChain);
                 count++;
             }
-            Class<?> sNormal = findFirstClass(cl,
-                    "com.miui.systemui.notification.view.KeyguardNotificationNormalStateStrategy",
-                    "com.miui.systemui.notification.stack.KeyguardNotificationNormalStateStrategy",
-                    "com.android.systemui.statusbar.notification.stack.KeyguardNotificationNormalStateStrategy");
-            String normalMethod = findNoSinkStrategyMethod(sNormal);
-            if (sNormal != null && normalMethod != null) {
-                Xp.hookAll("sysui.lockshade.state_normal", sNormal, normalMethod,
-                        LockShadeHooks::handleNoSinkStrategyChain);
-                count++;
-            }
-
-            Class<?> sHeadsUp = findFirstClass(cl,
-                    "com.miui.systemui.notification.view.KeyguardNotificationHeadsUpStateStrategy",
-                    "com.miui.systemui.notification.stack.KeyguardNotificationHeadsUpStateStrategy",
-                    "com.android.systemui.statusbar.notification.stack.KeyguardNotificationHeadsUpStateStrategy");
-            String headsUpMethod = findNoSinkStrategyMethod(sHeadsUp);
-            if (sHeadsUp != null && headsUpMethod != null) {
-                Xp.hookAll("sysui.lockshade.state_headsup", sHeadsUp, headsUpMethod,
-                        LockShadeHooks::handleNoSinkStrategyChain);
-                count++;
-            }
-
-            Class<?> sAnim = findFirstClass(cl,
-                    "com.miui.systemui.notification.view.KeyguardNotificationAnimateStateStrategy",
-                    "com.miui.systemui.notification.stack.KeyguardNotificationAnimateStateStrategy",
-                    "com.android.systemui.statusbar.notification.stack.KeyguardNotificationAnimateStateStrategy");
-            String animMethod = findNoSinkStrategyMethod(sAnim);
-            if (sAnim != null && animMethod != null) {
-                Xp.hookAll("sysui.lockshade.state_animate", sAnim, animMethod,
-                        LockShadeHooks::handleNoSinkStrategyChain);
+            Class<?> sHandsUp = LockShadeReflection.miuiSysui(
+                    cl, "notification.view.strategy.KeyguardNotificationStackHandsUpStrategy");
+            if (sHandsUp != null) {
+                Xp.hookAll("sysui.lockshade.state_hands_up", sHandsUp,
+                        "calculateTargetYPosition", LockShadeHooks::handleNoSinkStrategyChain);
                 count++;
             }
         } catch (Throwable t) {
@@ -1601,21 +1782,88 @@ public final class LockShadeHooks {
         }
 
         try {
+            Class<?> ncRefactor = LockShadeReflection.miuiSysui(
+                    cl, "notification.view.NotificationContainerRefactorImpl");
+            if (ncRefactor != null) {
+                Xp.hookAll("sysui.lockshade.nc_refactor_top_anim", ncRefactor,
+                        "updateStackNotifTopWithAnimation", chain -> {
+                            if (LockShadeController.isSuppressingStackEntryAnim()) {
+                                Object self = chain.getThisObject();
+                                java.util.List<Object> a = chain.getArgs();
+                                if (self != null && !a.isEmpty() && a.get(0) instanceof Float) {
+                                    float targetTop = (Float) a.get(0);
+                                    View nsslView = LockShadeController.currentNssl();
+                                    Object topPadObj = nsslView != null
+                                            ? LockShadeReflection.callOrNull(nsslView, "getTopPadding") : null;
+                                    int topPad = topPadObj instanceof Number ? ((Number) topPadObj).intValue() : 0;
+                                    LockShadeReflection.callOrNull(
+                                            self, "updateStackNotificationScrollY", targetTop, topPad);
+                                }
+                                return null;
+                            }
+                            return chain.proceed();
+                        });
+                count++;
+            }
+        } catch (Throwable t) {
+            Xp.w(TAG + "NotificationContainerRefactorImpl hook failed: " + t);
+        }
+
+        try {
+            Class<?> normalVisAnim = LockShadeReflection.miuiSysui(
+                    cl, "notification.view.animator.NormalNotificationsVisibleAnimatorImpl");
+            if (normalVisAnim != null) {
+                Xp.hookAll("sysui.lockshade.normal_vis_alpha", normalVisAnim, "updateAlpha", chain -> {
+                    if (LockShadeController.isSuppressingStackEntryAnim()) {
+                        java.util.List<Object> a = chain.getArgs();
+                        if (a.size() >= 2 && Boolean.TRUE.equals(a.get(1))) {
+                            Object[] args = a.toArray();
+                            args[1] = Boolean.FALSE;
+                            return chain.proceed(args);
+                        }
+                    }
+                    return chain.proceed();
+                });
+                count++;
+            }
+        } catch (Throwable t) {
+            Xp.w(TAG + "NormalNotificationsVisibleAnimatorImpl hook failed: " + t);
+        }
+
+        try {
             Class<?> miuiOverScroller = LockShadeReflection.miuiSysui(
                     cl, "notification.widget.OverScroller");
-            if (miuiOverScroller != null) {
+            if (miuiOverScroller != null && hasMethod(miuiOverScroller, "startFolmeScroll")) {
                 Xp.hookAll("sysui.lockshade.miui_overscroller_folme", miuiOverScroller,
                         "startFolmeScroll", LockShadeHooks::handleOverScrollerFolmeChain);
                 count++;
             }
-            Xp.hookAll("sysui.lockshade.overscroller_folme", OverScroller.class,
-                    "startFolmeScroll", LockShadeHooks::handleOverScrollerFolmeChain);
-            count++;
         } catch (Throwable t) {
             Xp.w(TAG + "OverScroller.startFolmeScroll hook failed: " + t);
         }
 
         return count;
+    }
+
+    private static boolean hasMethod(Class<?> cls, String name) {
+        if (cls == null || name == null) return false;
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (name.equals(m.getName())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static String findMethodNameByPrefix(Class<?> cls, String prefix) {
+        if (cls == null || prefix == null) return null;
+        String fallback = null;
+        for (Method m : cls.getDeclaredMethods()) {
+            String n = m.getName();
+            if (prefix.equals(n)) return n;
+            if (n.startsWith(prefix) && fallback == null) fallback = n;
+        }
+        return fallback;
     }
 
     private static Class<?> findFirstClass(ClassLoader cl, String... names) {
@@ -1629,81 +1877,41 @@ public final class LockShadeHooks {
         return null;
     }
 
-    private static Object handleStateStrategyChain(XposedInterface.Chain chain) throws Throwable {
-        if (LockShadeLandscape.isActive() && LockShadeController.isSettledOpen()) {
-            View nssl = LockShadeController.currentNssl();
-            Object amb = LockShadeController.currentAmbientStateObj();
-            if (nssl != null && !Boolean.TRUE.equals(LockShadeReflection.callOrNull(nssl, "getIsBeingDragged"))) {
-                Float overBottom = amb != null
-                        ? LockShadeReflection.getFloat(amb, "mOverScrollBottomAmount") : null;
-                Object ownY = LockShadeReflection.callOrNull(nssl, "getOwnScrollY");
-                if ((overBottom == null || overBottom <= 0f)
-                        && (!(ownY instanceof Integer) || ((Integer) ownY).intValue() <= 0)) {
-                    float topPx = LockShadeLandscape.notifTopPx();
-                    if (topPx > 0f) return topPx;
-                }
-            }
-        }
-        return handleNoSinkStrategyChain(chain);
+    /** Pure target scroll Y calculation for suppressed {@code OverScroller.startFolmeScroll}. */
+    public static int resolveFolmeScrollTargetY(int startY, int dy) {
+        return startY + dy;
     }
 
     private static Object handleOverScrollerFolmeChain(XposedInterface.Chain chain) throws Throwable {
-        if (LockShadeLayout.isFolmeSuppressed()) {
-            return null;
-        }
-        if (LockShadeLandscape.isActive()) {
-            View nssl = LockShadeController.currentNssl();
-            if (nssl != null && chain.getThisObject() == LockShadeReflection.getObj(nssl, "mScroller")) {
-                Object[] args = chain.getArgs().toArray();
-                if (args.length >= 3 && args[1] instanceof Integer && args[2] instanceof Integer) {
-                    Object rangeObj = LockShadeReflection.callOrNull(nssl, "getScrollRange");
-                    if (rangeObj instanceof Integer) {
-                        int startY = (Integer) args[1];
-                        int endY = startY + (Integer) args[2];
-                        int maxRange = Math.max(0, (Integer) rangeObj);
-                        int clamped = Math.max(0, Math.min(maxRange, endY));
-                        if (clamped != endY) {
-                            args[2] = clamped - startY;
-                            return chain.proceed(args);
-                        }
-                    }
+        if (LockShadeController.isSuppressingStackEntryAnim()) {
+            Object self = chain.getThisObject();
+            if (self != null) {
+                LockShadeReflection.callOrNull(self, "abortAnimation");
+            }
+            java.util.List<Object> a = chain.getArgs();
+            if (a.size() >= 4 && a.get(1) instanceof Number && a.get(3) instanceof Number) {
+                View nssl = LockShadeController.currentNssl();
+                if (nssl != null) {
+                    int targetY = resolveFolmeScrollTargetY(
+                            ((Number) a.get(1)).intValue(),
+                            ((Number) a.get(3)).intValue());
+                    LockShadeReflection.callOrNull(nssl, "setOwnScrollY", targetY);
                 }
             }
+            return null;
         }
         return chain.proceed();
     }
 
     private static Object handleNoSinkStrategyChain(XposedInterface.Chain chain) throws Throwable {
-        boolean noSink = LockShadeLayout.isPortraitNoSinkActive();
-        if (noSink) LockShadeLayout.enterFolmeSuppression();
-        try {
-            Object res = chain.proceed();
-            if (noSink && res instanceof Float) {
-                float anchor = LockShadeLayout.portraitNoSinkAnchorPx();
-                if (anchor > 0f) return anchor;
-                if (((Float) res) > 0f) return 0f;
-            }
-            return res;
-        } finally {
-            if (noSink) LockShadeLayout.exitFolmeSuppression();
+        if (LockShadeNoSink.isActive()) {
+            java.util.List<Object> a = chain.getArgs();
+            Object first = !a.isEmpty() ? a.get(0) : null;
+            Object second = a.size() >= 2 ? a.get(1) : null;
+            Float target = LockShadeNoSink.resolveStrategyTargetY(first, second);
+            if (target != null) return target;
         }
-    }
-
-    private static String findNoSinkStrategyMethod(Class<?> cls) {
-        if (cls == null) return null;
-        String[] candidates = {
-                "calculateTargetYPosition",
-                "applyState",
-                "updateState",
-                "updatePosition",
-                "apply"
-        };
-        for (String c : candidates) {
-            for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
-                if (c.equals(m.getName())) return c;
-            }
-        }
-        return null;
+        return chain.proceed();
     }
 
     private static final ThreadLocal<Boolean> sSyncingLayoutIndices = new ThreadLocal<>();
@@ -1722,11 +1930,28 @@ public final class LockShadeHooks {
     private static int sLastSyncedChildCount = -1;
     private static long sLastSyncedChildrenHash = 0L;
     private static long sLastSyncedSessionGen = -1L;
+    private static volatile boolean sForceFlowSyncOnce;
 
     static void invalidateLayoutIndexSyncCache() {
         sLastSyncedChildCount = -1;
         sLastSyncedChildrenHash = 0L;
         sLastSyncedSessionGen = -1L;
+    }
+
+    /** Schedules a single StateFlow layoutIndex check on the next StackScrollAlgorithm pass. */
+    static void requestFlowIndexSyncOnce() {
+        sForceFlowSyncOnce = true;
+        invalidateLayoutIndexSyncCache();
+    }
+
+    /**
+     * Pure policy check: force-reading each row's StateFlow layoutIndex is needed only on
+     * switch-start/session boundary ({@code forceOnce}) or post-switch settling, not on every
+     * 120Hz horizontal drag frame while the visible row list is unchanged.
+     */
+    public static boolean shouldForceLayoutIndexFlowCheck(
+            boolean forceOnce, boolean postSwitchSyncing) {
+        return forceOnce || postSwitchSyncing;
     }
 
     private static View firstViewArg(java.util.List<Object> args) {
@@ -1805,8 +2030,8 @@ public final class LockShadeHooks {
         }
         if (!(rawList instanceof java.util.List<?>)) return;
         java.util.List<?> children = (java.util.List<?>) rawList;
-        boolean needFlowCheck = LockShadeController.isNativeSwitchDragging()
-                || LockShadeController.isPostSwitchSyncing();
+        boolean needFlowCheck = shouldForceLayoutIndexFlowCheck(
+                sForceFlowSyncOnce, LockShadeController.isPostSwitchSyncing());
         int size = children.size();
         long hash = size * 31L;
         for (int i = 0; i < size; i++) {
@@ -1819,6 +2044,7 @@ public final class LockShadeHooks {
                 && sLastSyncedChildrenHash == hash) {
             return;
         }
+        sForceFlowSyncOnce = false;
         sLastSyncedSessionGen = sessionGen;
         sLastSyncedChildCount = size;
         sLastSyncedChildrenHash = hash;
@@ -1928,25 +2154,33 @@ public final class LockShadeHooks {
 
     private static Object handleBlurProviderCall(
             io.github.libxposed.api.XposedInterface.Chain chain, String methodName) throws Throwable {
+        if (LockShadeMaterial.isApplyingOwnMaterial()) {
+            return chain.proceed();
+        }
         Object bp = chain.getThisObject();
-        if (!LockShadeMaterial.isApplyingOwnMaterial()) {
-            LockShadeMaterial.recordBlurProviderRadii(bp);
-            if (LockShadeController.isActive()) {
-                boolean isNc = LockShadeMaterial.isBlurProviderForNotificationContainer(bp);
-                Object arg0 = chain.getArgs().isEmpty() ? null : chain.getArgs().get(0);
-                if (LockShadeMaterial.shouldBlockBlurProviderZeroing(true, isNc, methodName, arg0)) {
-                    Object viewObj = LockShadeReflection.getObj(bp, "view");
-                    if (viewObj instanceof View) {
-                        LockShadeMaterial.applyNotificationContainerBlur((View) viewObj, false);
-                    }
-                    return null;
-                }
-                Object res = chain.proceed();
-                if (isNc) {
-                    LockShadeMaterial.onBlurProviderCalled(bp);
-                }
-                return res;
+        boolean isNc = LockShadeMaterial.isBlurProviderForNotificationContainer(bp);
+        if (!isNc) {
+            if (LockShadeMaterial.needsBlurProviderRadiiSample(false, methodName)) {
+                LockShadeMaterial.recordBlurProviderRadii(bp, false, methodName);
             }
+            return chain.proceed();
+        }
+        View bpView = LockShadeMaterial.getBlurProviderView(bp);
+        LockShadeMaterial.recordBlurProviderRadii(bp, true, methodName);
+        if (LockShadeController.isActive()) {
+            Object arg0 = chain.getArgs().isEmpty() ? null : chain.getArgs().get(0);
+            if (LockShadeMaterial.shouldBlockBlurProviderZeroing(true, true, methodName, arg0)) {
+                if (bpView != null) {
+                    // OEM mutation was blocked, so skip the 3-reflection live verification while TTL is warm.
+                    LockShadeMaterial.applyNotificationContainerBlur(bpView, false, false);
+                }
+                return null;
+            }
+            Object res = chain.proceed();
+            if (bpView != null) {
+                LockShadeMaterial.applyNotificationContainerBlur(bpView, false, true);
+            }
+            return res;
         }
         return chain.proceed();
     }

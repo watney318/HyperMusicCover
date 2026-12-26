@@ -56,6 +56,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 
 /**
+ * Reserved UI visibility flag for phone-landscape LockShade support.
+ * Kept false so the switch stays hidden while defaulting to off in [LockShadeUiConfig].
+ */
+private const val SHOW_PHONE_LANDSCAPE_SWITCH = false
+
+/**
  * Main LockShade settings screen: mutually exclusive style selector (Soft Glass vs. Classic
  * Gaussian Blur), each unfolding its dedicated detail sub-page entry, plus the shared
  * background image source settings.
@@ -328,6 +334,32 @@ internal fun LockShadePageView(
                 }
             }
         }
+
+        item(key = "cc_interaction") {
+            AppCard(modifier = Modifier.nextCard()) {
+                SmallTitle(stringResource(R.string.lockshade_section_cc))
+                SwitchPreference(
+                    title = stringResource(R.string.lockshade_top_right_cc_pull),
+                    summary = stringResource(R.string.lockshade_top_right_cc_pull_summary),
+                    checked = draft.topRightCcPull,
+                    enabled = enabled,
+                    onCheckedChange = {
+                        persistConfig(draft.copy(topRightCcPull = it))
+                    },
+                )
+                if (SHOW_PHONE_LANDSCAPE_SWITCH) {
+                    SwitchPreference(
+                        title = stringResource(R.string.lockshade_phone_landscape),
+                        summary = stringResource(R.string.lockshade_phone_landscape_summary),
+                        checked = draft.phoneLandscapeEnabled,
+                        enabled = enabled,
+                        onCheckedChange = {
+                            persistConfig(draft.copy(phoneLandscapeEnabled = it))
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -406,7 +438,6 @@ internal fun LockShadeStylePageView(
                             classicWallpaperBlurRadius = def.classicWallpaperBlurRadius,
                             classicFadeEndPercent = def.classicFadeEndPercent,
                             noSink = def.noSink,
-                            clearAll = def.clearAll,
                         )
                     } else {
                         draft.copy(
@@ -418,7 +449,6 @@ internal fun LockShadeStylePageView(
                             coverGlassBlurRadius = def.coverGlassBlurRadius,
                             coverRefractionRatio = def.coverRefractionRatio,
                             noSink = def.noSink,
-                            clearAll = def.clearAll,
                         )
                     }
                     persistConfig(reset)
@@ -428,53 +458,12 @@ internal fun LockShadeStylePageView(
         },
     ) {
         if (!isClassic) {
-            item(key = "backdrop") {
-                AppCard(modifier = Modifier.firstCard()) {
-                    SmallTitle(stringResource(R.string.lockshade_section_backdrop))
-                    SwitchPreference(
-                        title = stringResource(R.string.lockshade_cover_scale_enabled),
-                        checked = draft.coverScaleEnabled,
-                        enabled = enabled,
-                        onCheckedChange = {
-                            persistConfig(draft.copy(coverScaleEnabled = it))
-                        },
-                    )
-                    FoldUnder(visible = draft.coverScaleEnabled, settled = asked) {
-                        ValueSlider(
-                            title = stringResource(R.string.lockshade_cover_scale_ratio),
-                            value = draft.coverScaleRatio,
-                            valueRange = 0.0f..4.0f,
-                            enabled = enabled,
-                            detent = 1.2f,
-                            label = { v -> "${((v * 100f).roundToInt() / 100f)}x" },
-                            onValueChange = { v ->
-                                val clamped = ((v * 100f).roundToInt() / 100f).coerceIn(0.0f, 4.0f)
-                                draft = draft.copy(coverScaleRatio = clamped)
-                            },
-                            onValueChangeFinished = { persistConfig(draft) },
-                        )
-                    }
-                    ValueSlider(
-                        title = stringResource(R.string.lockshade_bg_blur_radius),
-                        value = draft.bgBlurRadius.toFloat(),
-                        valueRange = 0f..150f,
-                        enabled = enabled,
-                        detent = 50f,
-                        label = { v -> "${v.roundToInt()} dp" },
-                        onValueChange = { v ->
-                            draft = draft.copy(bgBlurRadius = v.roundToInt().coerceIn(0, 150))
-                        },
-                        onValueChangeFinished = { persistConfig(draft) },
-                    )
-                }
-            }
-
             item(key = "material") {
                 val matItems = listOf(
                     stringResource(R.string.lockshade_material_blur),
                     stringResource(R.string.lockshade_material_soft_glass),
                 )
-                AppCard(modifier = Modifier.nextCard()) {
+                AppCard(modifier = Modifier.firstCard()) {
                     SmallTitle(stringResource(R.string.lockshade_section_material))
                     AppDropdownPreference(
                         title = stringResource(R.string.lockshade_cover_material),
@@ -603,15 +592,6 @@ internal fun LockShadeStylePageView(
                     enabled = enabled,
                     onCheckedChange = {
                         persistConfig(draft.copy(noSink = it))
-                    },
-                )
-                SwitchPreference(
-                    title = stringResource(R.string.lockshade_clear_all),
-                    summary = stringResource(R.string.lockshade_clear_all_summary),
-                    checked = draft.clearAll,
-                    enabled = enabled,
-                    onCheckedChange = {
-                        persistConfig(draft.copy(clearAll = it))
                     },
                 )
             }

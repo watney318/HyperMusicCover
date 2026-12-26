@@ -7,7 +7,7 @@ package com.os4.musiccover.shade;
  * <p>Matches HyperLight 1.2.5's dual-spring motion architecture:
  * <ul>
  *   <li>Main settle spring uses velocity-adaptive natural frequency in both directions
- *       ({@code omega in [12.5, 18.0]} opening, {@code [10.5, 22.0]} closing) with top-edge
+ *       ({@code omega in [17.5, 25.5]} opening, {@code [10.5, 22.0]} closing) with top-edge
  *       overshoot velocity capping and adaptive substeps ({@code 1.6 / max(sqrt(k), c)}, max 8).
  *   <li>Drag offset / catch-up spring runs unbounded around {@code 0} ({@code k=1225, c=70} for
  *       pull/dismiss entry catch-up; {@code k=900, c=60} with 22% momentum absorption on mid-flight
@@ -22,8 +22,8 @@ public final class LockShadeSpring {
     public static final float CATCH_MOMENTUM_RATIO = 0.22f;
     public static final float MAX_OFFSET_VELOCITY = 2.5f;
 
-    private static final float OPEN_BASE_OMEGA = 12.5f;
-    private static final float OPEN_VEL_OMEGA_GAIN = 5.5f;
+    private static final float OPEN_BASE_OMEGA = 17.5f;
+    private static final float OPEN_VEL_OMEGA_GAIN = 8.0f;
     private static final float CLOSE_BASE_OMEGA = 10.5f;
     private static final float CLOSE_VEL_OMEGA_GAIN = 11.5f;
     private static final float VEL_NORM_DIVISOR = 4.5f;

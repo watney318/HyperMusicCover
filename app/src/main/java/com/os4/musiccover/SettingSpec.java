@@ -114,8 +114,9 @@ public final class SettingSpec {
     public static final SettingSpec VIDEO_FADE = bool("vcfade", false);
     /** 0 off, 1 hold for the wallpaper window, 2 stretch by the measured gap. */
     public static final SettingSpec FADE_MODE = integer("fsmode2", 1, 0, 2);
-    /** Apple Music's motion artwork in place of the still cover, and fetching it on data. */
-    public static final SettingSpec MOTION = bool("motion", false);
+    /** Apple Music's motion artwork in place of the still cover (lock screen / shade), and fetching it on data. */
+    public static final SettingSpec MOTION = bool("motion", true);
+    public static final SettingSpec MOTION_SHADE = bool("motionshade", false);
     public static final SettingSpec MOTION_ON_DATA = bool("motiondata", false);
     /** High-resolution static cover enhancement via player URI / Apple Music / NetEase. */
     public static final SettingSpec HD_COVER = bool("hdcover", true);
@@ -196,19 +197,10 @@ public final class SettingSpec {
      */
     public static final SettingSpec PICKUP_CARD = bool("pickupcard", true);
 
-    // ---------------------------------------------------------------- third-party compatibility
-
-    /**
-     * Sync cover, clock, media card, lyrics and super island into HyperLight's unlocked
-     * lockscreen notification centre. Off by default; gated on runtime HyperLight signals.
-     */
-    public static final SettingSpec HYPERLIGHT_COMPAT = bool("hyperlightcompat", false);
-
     // ---------------------------------------------------------------- built-in lockshade
 
     /**
-     * Built-in unlocked lockscreen-integrated notification centre. Off by default and mutually
-     * exclusive with {@link #HYPERLIGHT_COMPAT}.
+     * Built-in unlocked lockscreen-integrated notification centre. Off by default.
      */
     public static final SettingSpec LOCK_SHADE = bool("lockshade", false);
 
@@ -223,4 +215,11 @@ public final class SettingSpec {
      * material instead of the legacy passive/tag-spoofing compatibility path.
      */
     public static final SettingSpec HYPERLIGHT_SFG_API = bool("hyperlightsfgapi", false);
+
+    /**
+     * Compatibility mode for HyperPoster super wallpaper. Automatically enabled when HyperPoster
+     * is detected as the active super wallpaper, and disabled otherwise; can also be toggled
+     * manually in the experimental page.
+     */
+    public static final SettingSpec HYPERPOSTER_COMPAT = bool("hyperpostercompat", false);
 }

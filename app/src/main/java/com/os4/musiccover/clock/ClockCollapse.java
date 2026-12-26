@@ -276,6 +276,8 @@ public final class ClockCollapse {
 
     /** The bottom of the clock's ink as last placed, in screen pixels. */
     private static volatile float sInkBottom = Float.NaN;
+    /** Pushed block top Y when notifications are actively pushing the cover clock upward; NaN otherwise. */
+    private static volatile float sPushedBlockTop = Float.NaN;
 
     // ------------------------------------------------------------------ public surface
 
@@ -1257,6 +1259,12 @@ public final class ClockCollapse {
         }
     }
 
+    /** Pushed cover clock block top Y when notifications are actively pushing it upward; NaN otherwise. */
+    public static float pushedTopForMask() {
+        if (sPhase != Phase.ON && sPhase != Phase.ENTER) return Float.NaN;
+        return sPushedBlockTop;
+    }
+
     /**
      * The lowest screen y the clock's ink may reach: the top of the notification stack, less the
      * OEM's own clock-to-notification margin. NaN when nothing says.
@@ -1265,6 +1273,14 @@ public final class ClockCollapse {
         float y = naturalY();
         View c = Main.sContainer;
         if (Float.isNaN(y) || c == null) return Float.NaN;
+        try {
+            float top = com.os4.musiccover.island.MiniPlayerRuntime.stackContentTop();
+            if (!Float.isNaN(top)) {
+                y = ClockRoomPolicy.resolve(y, top, Float.MAX_VALUE);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (y >= Float.MAX_VALUE / 2f) return Float.NaN;
         float margin = Float.NaN;
         try {
             Object it = Xp.getObjectField(c, "keyguardClockNotifInteractor");
@@ -1798,6 +1814,10 @@ public final class ClockCollapse {
         sTv = 0f;
         sFromTop = Float.NaN;
         sAodTop = Float.NaN;
+        sPushedBlockTop = Float.NaN;
+        if (!com.os4.musiccover.shade.LockShadeController.isActive()) {
+            com.os4.musiccover.shade.LockShadeController.syncRealLockscreenCoverMask(Float.NaN);
+        }
         // The pose an old session put on the clock is not this session's: a cover that comes
         // back must record its own before toAod() may hold it.
         sDrawnTop = sDrawnUnit = sDrawnDate = Float.NaN;
@@ -2532,7 +2552,7 @@ public final class ClockCollapse {
 
     /** One destination calculation for the keyguard and its settings preview. */
     private static final class CoverPose {
-        float top, unit, date;
+        float top, unit, date, pushedBlockTop;
     }
 
     private static final CoverPose COVER_POSE = new CoverPose();
@@ -2562,24 +2582,17 @@ public final class ClockCollapse {
             coverDate = Float.NaN;
         }
 
-        // Notifications. The OEM squeezes its full clock out of their way - down to its minimum
-        // height, then up - and ours gets the same rule, off the same number: the notifY the OEM
-        // keeps reporting while we hold it is the screen y the stack starts at.
+        // Notifications: once the cover clock is already at its configured size, notifications
+        // touching its bottom push the entire clock block smoothly upward off the screen instead
+        // of squeezing it smaller or stopping at the status-bar safe line.
+        float pushShift = 0f;
         if (!Float.isNaN(room)) {
             float ratio = m.box.height() / m.unit;
             float bottom = coverTop + coverUnit * ratio;
-            if (bottom > room) {
-                float minUnit = coverUnit * minSqueeze();
-                float fit = (room - coverTop) / ratio;
-                float u = Math.max(minUnit, Math.min(coverUnit, fit));
-                float overflow = coverTop + u * ratio - room;
-                coverUnit = u;
-                if (overflow > 0f) {
-                    float safe = ClockPlacement.safeLine(d, safeTopPx());
-                    float shift = Math.min(overflow, Math.max(0f, blockTop - safe));
-                    coverTop -= shift;
-                    if (!Float.isNaN(coverDate)) coverDate -= shift;
-                }
+            pushShift = ClockPlacement.coverPushUpShift(bottom, room);
+            if (pushShift > 0f) {
+                coverTop -= pushShift;
+                if (!Float.isNaN(coverDate)) coverDate -= pushShift;
             }
         }
 
@@ -2587,6 +2600,7 @@ public final class ClockCollapse {
         pose.top = coverTop;
         pose.unit = coverUnit;
         pose.date = coverDate;
+        pose.pushedBlockTop = pushShift > 0.5f ? (blockTop - pushShift) : Float.NaN;
         return pose;
     }
 
@@ -2811,6 +2825,10 @@ public final class ClockCollapse {
         float room = roomBelow();
         CoverPose pose = coverPose(m, full, room);
         float coverTop = pose.top, coverUnit = pose.unit, coverDate = pose.date;
+        sPushedBlockTop = (phase == Phase.ON || phase == Phase.ENTER) ? pose.pushedBlockTop : Float.NaN;
+        if (!com.os4.musiccover.shade.LockShadeController.isActive()) {
+            com.os4.musiccover.shade.LockShadeController.syncRealLockscreenCoverMask(sPushedBlockTop);
+        }
 
         float top, unit, date;
         if (phase == Phase.ON) {

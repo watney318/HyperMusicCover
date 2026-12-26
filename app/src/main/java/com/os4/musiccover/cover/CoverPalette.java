@@ -1,4 +1,5 @@
 package com.os4.musiccover.cover;
+import com.os4.musiccover.HyperPosterCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.Xp;
 import com.os4.musiccover.Gen;
@@ -58,6 +59,10 @@ public final class CoverPalette {
     public static void refreshSoon(long lateMs) {
         final android.view.View v = Main.sContainer;
         if (v == null || sMgr == null) return;
+        if (HyperPosterCompat.isCompatEnabled()) {
+            // Force a fresh palette apply under super wallpaper compat so OEM clock repaints never stick.
+            sApplied = null;
+        }
         if (sEarly != null) Gen.removeCallbacksOn(v, sEarly);
         if (sPending != null) Gen.removeCallbacksOn(v, sPending);
         sEarly = () -> {
@@ -102,6 +107,8 @@ public final class CoverPalette {
             if (v == null) return;
             Gen.postOn(v, () -> {
                 try {
+                    // Match static-wallpaper behaviour: leave mPartDeepMap alone so date/clock
+                    // text polarity never flips unexpectedly when entering cover mode.
                     if (Xp.getObjectField(mgr, "mPartDeepMap") == null) {
                         sLast = "no depth map yet";
                         return;
@@ -111,6 +118,13 @@ public final class CoverPalette {
                         Xp.setObjectField(mgr, "mFilterColorMap", new HashMap<>());
                     }
                     Xp.callMethod(mgr, "updateColorAndDeep", false);
+                    if (HyperPosterCompat.isCompatEnabled() && Main.sCoverMode) {
+                        if (Main.sCoverTint != 0) {
+                            Main.sBrightCover = HyperPosterCompat.isCoverTintLight(Main.sCoverTint);
+                        }
+                        com.os4.musiccover.clock.ClockGlass.applyGlassBrightness();
+                        com.os4.musiccover.clock.AodColour.recolorClock();
+                    }
                     sApplied = palette;
                     sRuns++;
                     sLast = "applied, read " + sReadMs + "ms";

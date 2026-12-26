@@ -233,6 +233,7 @@ object SettingsStore {
             mediaBarGlow = p.getBoolean(SettingSpec.SEEK_GLOW.key, state.mediaBarGlow),
             hideFingerprint = p.getBoolean(SettingSpec.HIDE_FP.key, state.hideFingerprint),
             motionCover = p.getBoolean(SettingSpec.MOTION.key, state.motionCover),
+            motionShadeCover = p.getBoolean(SettingSpec.MOTION_SHADE.key, state.motionShadeCover),
             motionOnData = p.getBoolean(SettingSpec.MOTION_ON_DATA.key, state.motionOnData),
             hdCover = p.getBoolean(SettingSpec.HD_COVER.key, state.hdCover),
             lyrics = p.getBoolean(SettingSpec.LYRICS.key, state.lyrics),
@@ -253,13 +254,16 @@ object SettingsStore {
             fpAvoid = p.getInt(SettingSpec.FP_AVOID.key, state.fpAvoid),
             transit = p.getBoolean(SettingSpec.TRANSIT.key, state.transit),
             pickup = p.getBoolean(SettingSpec.PICKUP.key, state.pickup),
-            hyperLightCompat = p.getBoolean(SettingSpec.HYPERLIGHT_COMPAT.key, state.hyperLightCompat),
             lockShade = p.getBoolean(SettingSpec.LOCK_SHADE.key, state.lockShade),
             lockShadeConfig = p.getString(SettingSpec.LOCK_SHADE_CONFIG.key, state.lockShadeConfig)
                 ?: state.lockShadeConfig,
             hyperLightSfgApi = p.getBoolean(
                 SettingSpec.HYPERLIGHT_SFG_API.key,
                 state.hyperLightSfgApi,
+            ),
+            hyperPosterCompat = p.getBoolean(
+                SettingSpec.HYPERPOSTER_COMPAT.key,
+                state.hyperPosterCompat,
             ),
             wallpaperTransitionBlur = p.getBoolean(
                 SettingSpec.WALLPAPER_TRANSITION_BLUR.key,

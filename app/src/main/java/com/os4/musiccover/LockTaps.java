@@ -473,6 +473,16 @@ public final class LockTaps {
      */
     /** True across one touch stream when DOWN landed while HyperLight was still sliding/switching. */
     private static boolean sCompatTouchPassthrough;
+    /** True across one touch stream when DOWN landed on Control Center overlaid above LockShade. */
+    private static boolean sOverlayCcOwnsGesture;
+
+    /** Clears per-gesture transient flags across screen-off / wake-to-keyguard transitions. */
+    static void resetTransientTouchState() {
+        sOverlayCcOwnsGesture = false;
+        sCompatTouchPassthrough = false;
+        sSwallowRest = false;
+        sIslandTapAt = 0L;
+    }
 
     static void onLockTap(float y) {
         if (!Settings.TAP_TOGGLE.on()) return;
@@ -555,10 +565,34 @@ public final class LockTaps {
                     // The injector hook sets this when the OEM's own handling gets the DOWN;
                     // the answer belongs to one gesture, so it is asked again at every DOWN.
                     int action = ev.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN) sOemOwnsGesture = false;
-                    if (HyperLightCompat.isBuiltInActive()
-                            || com.os4.musiccover.shade.LockShadeController.isPullOrArmed()
-                            || com.os4.musiccover.shade.LockShadeController.isNativeSwitchDragging()) {
+                    boolean realLocked = Main.realKeyguardLocked();
+                    if (realLocked && com.os4.musiccover.shade.LockShadeController.hasResidualLockShadeState()) {
+                        com.os4.musiccover.shade.LockShadeController.onRealKeyguardShown("dispatch-touch-guard");
+                    }
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        sOemOwnsGesture = false;
+                        sOverlayCcOwnsGesture = !realLocked
+                                && com.os4.musiccover.shade.LockShadeController.isOverlayControlCenterActive()
+                                && !com.os4.musiccover.shade.LockShadeController.isTopRightCcPulling();
+                        if (sOverlayCcOwnsGesture) {
+                            Main.sGestureOnCentre = true;
+                            cancelPendingTap("lockshade overlaid control centre");
+                        }
+                    }
+                    // Keep the entire gesture routed to native Control Center once it started on
+                    // an overlaid Control Center (even if appearance flips false mid-dismiss).
+                    if (sOverlayCcOwnsGesture) {
+                        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                            sOverlayCcOwnsGesture = false;
+                        }
+                        return chain.proceed();
+                    }
+                    if (com.os4.musiccover.shade.LockShadeState.shouldAllowLockShadeTouchIntercept(
+                            realLocked,
+                            HyperLightCompat.isBuiltInActive(),
+                            com.os4.musiccover.shade.LockShadeController.isPullOrArmed(),
+                            com.os4.musiccover.shade.LockShadeController.isTopRightCcPulling(),
+                            com.os4.musiccover.shade.LockShadeController.isNativeSwitchDragging())) {
                         if (com.os4.musiccover.shade.LockShadeTouch.shouldInterceptActiveMotion(ev)) {
                             cancelPendingTap("built-in lockshade active motion");
                             MiniPlayerRuntime.cancelPressed();

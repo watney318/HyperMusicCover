@@ -56,6 +56,8 @@ internal class ShortcutDiscs(
     private val discPoint = FloatArray(2)
     private val discUnit = FloatArray(4)
     private val discRest = FloatArray(2)
+    private val tmpHostLoc = IntArray(2)
+    private val tmpIconLoc = IntArray(2)
 
     fun button(side: Int) = if (side == 0) views.left else views.right
 
@@ -100,7 +102,7 @@ internal class ShortcutDiscs(
     fun visualBottomOnScreen(): Float? {
         val half = discDiameter() / 2f
         if (half <= 0f) return null
-        val loc = IntArray(2)
+        val loc = tmpIconLoc
         var bottom = Float.NEGATIVE_INFINITY
         for (side in 0..1) {
             if (discs[side]?.visibility != View.VISIBLE) continue
@@ -299,7 +301,7 @@ internal class ShortcutDiscs(
             views.restCentre(button(side), discRest)
             return CoverMorphMotion.Box(discRest[0] - d / 2f, discRest[1] - d / 2f, d, d)
         }
-        val hostXY = IntArray(2).also(views.host::getLocationOnScreen)
+        val hostXY = tmpHostLoc.also(views.host::getLocationOnScreen)
         // A flight's morph is the flight's, and the small island's view in a group is not the
         // pill's: the row pressing on the discs is still the pill's.
         val running = groupMotion.pillMorph()

@@ -22,6 +22,8 @@
         <package android:name="com.android.systemui" />
         <!-- HyperLight SFG API probe from the Material settings screen. -->
         <package android:name="com.kiminonawa.HyperLight" />
+        <!-- HyperPoster super wallpaper detection from the experimental settings screen. -->
+        <package android:name="com.hyper.poster" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

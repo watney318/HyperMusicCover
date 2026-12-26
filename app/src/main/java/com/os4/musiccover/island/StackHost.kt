@@ -314,9 +314,13 @@ internal class StackHost(
      */
     fun stackContentTop(): Float {
         if (!rowState.config.getBoolean(MiniPlayerConfig.ENABLED)) return Float.NaN
-        // Asked on every frame of the clock's own animation: read once a frame at most.
+        // Asked on every frame of the clock's own animation: read once a frame at most, except
+        // during active LockShade NSSL touch scrolling where a 6ms cache can return a 1-frame-stale
+        // top on 120Hz displays and cause visible clock stutter.
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - contentTopAt < 6L) return contentTop
+        if (!com.os4.musiccover.shade.LockShadeTouch.isNsslTouchActive() && now - contentTopAt < 6L) {
+            return contentTop
+        }
         contentTopAt = now
         val stack = notificationStack()
         contentDrawnTop = Float.NaN
@@ -403,7 +407,9 @@ internal class StackHost(
                 // Folded into the stack's "N个通知" state, a row is laid out and drawn at nothing
                 // (its numStateAlpha): not there for the clock either. Only while the stack says it
                 // is folded - opening, the rows fade in from nothing and count from the first frame.
-                val folded = NumState.inNumber == true && foldedAway(c)
+                val entryFlatList = com.os4.musiccover.shade.LockShadeNoSink.isActive() &&
+                    com.os4.musiccover.shade.LockShadeController.isSuppressingStackEntryAnim()
+                val folded = !entryFlatList && NumState.inNumber == true && foldedAway(c)
                 if (folded) seen?.append('F')
                 if (home || c in hiddenRows && !coming || c.visibility != View.VISIBLE ||
                     c.alpha <= 0.01f && !coming || folded) { skipped++; continue }
@@ -1098,7 +1104,8 @@ internal class StackHost(
             Gen.post {
                 if (!Gen.live() || !HyperLightCompat.isBuiltInActive()) return@post
                 if (NumState.inNumber == true || NumState.state() == "NUMBER") {
-                    NumState.goTo("STACK", anim = false, why = "island-expand-preserve")
+                    val dest = if (com.os4.musiccover.shade.LockShadeNoSink.isActive()) "LIST" else "STACK"
+                    NumState.goTo(dest, anim = false, why = "island-expand-preserve")
                 }
             }
         }

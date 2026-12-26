@@ -51,6 +51,12 @@ import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 
 /**
+ * Reserved UI visibility flag for notification center motion cover.
+ * Kept false so the switch stays hidden while defaulting to off in [com.os4.musiccover.SettingSpec.MOTION_SHADE].
+ */
+private const val SHOW_MOTION_SHADE_SWITCH = false
+
+/**
  * Everything the module can be told about the lock screen, with what cover mode is played above.
  *
  * These are not app preferences: each one is a command to the hook inside SystemUI, and the
@@ -282,7 +288,7 @@ private fun CoverGroup(
             },
         )
         if (module.coverStyle != 2) SwitchPreference(
-            title = stringResource(R.string.cover_motion),
+            title = stringResource(R.string.cover_motion_lock),
             checked = module.motionCover,
             enabled = enabled,
             onCheckedChange = {
@@ -290,8 +296,20 @@ private fun CoverGroup(
                 ModuleBridge.setMotionCover(context, it)
             },
         )
+        if (SHOW_MOTION_SHADE_SWITCH && module.coverStyle != 2) SwitchPreference(
+            title = stringResource(R.string.cover_motion_shade),
+            checked = module.motionShadeCover,
+            enabled = enabled,
+            onCheckedChange = {
+                onChange(module.copy(motionShadeCover = it))
+                ModuleBridge.setMotionShadeCover(context, it)
+            },
+        )
         // Off by default: a video is 5-15MB per album, and not everyone's plan is unlimited.
-        FoldUnder(module.coverStyle != 2 && module.motionCover, settled = module.alive) {
+        FoldUnder(
+            module.coverStyle != 2 && (module.motionCover || (SHOW_MOTION_SHADE_SWITCH && module.motionShadeCover)),
+            settled = module.alive,
+        ) {
             SwitchPreference(
                 title = stringResource(R.string.cover_motion_on_data),
                 checked = module.motionOnData,

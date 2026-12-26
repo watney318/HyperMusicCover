@@ -32,6 +32,7 @@ internal object SettingsPlan {
         SettingSpec.FADE_WALLPAPER,
         SettingSpec.WALLPAPER_TRANSITION_BLUR,
         SettingSpec.MOTION,
+        SettingSpec.MOTION_SHADE,
         SettingSpec.MOTION_ON_DATA,
         SettingSpec.HD_COVER,
         SettingSpec.VIDEO_FADE,
@@ -55,10 +56,10 @@ internal object SettingsPlan {
         SettingSpec.TRANSIT,
         SettingSpec.PICKUP,
         SettingSpec.PICKUP_CARD,
-        SettingSpec.HYPERLIGHT_COMPAT,
         SettingSpec.LOCK_SHADE,
         SettingSpec.LOCK_SHADE_CONFIG,
         SettingSpec.HYPERLIGHT_SFG_API,
+        SettingSpec.HYPERPOSTER_COMPAT,
     )
 
     /** The rest of the lyric style's entry. */

@@ -26,6 +26,7 @@ object SettingsBackup {
     private const val KEY_CARD_PAGE_BUTTON = "cardPageButton"
     private const val KEY_HIDE_FINGERPRINT = "hideFingerprint"
     private const val KEY_MOTION_COVER = "motionCover"
+    private const val KEY_MOTION_SHADE_COVER = "motionShadeCover"
     private const val KEY_MOTION_ON_DATA = "motionOnData"
     private const val KEY_HD_COVER = "hdCover"
     private const val KEY_FORCE_COLON = "forceClockColon"
@@ -46,8 +47,8 @@ object SettingsBackup {
     private const val KEY_LYRICS_APPEARANCE = "lyricsAppearance"
     private const val KEY_FP_AVOID = "fingerprintAvoid"
     private const val KEY_TRANSIT = "amapTransit"
-    private const val KEY_HYPERLIGHT_COMPAT = "hyperLightCompat"
     private const val KEY_HYPERLIGHT_SFG_API = "hyperLightSfgApi"
+    private const val KEY_HYPERPOSTER_COMPAT = "hyperPosterCompat"
     private const val KEY_WALLPAPER_TRANSITION_BLUR = "wallpaperTransitionBlur"
     /** The whole notification-shade page, as one object keyed the way the module names them. */
     private const val KEY_SHADE = "shade"
@@ -78,6 +79,7 @@ object SettingsBackup {
             json.put(KEY_CARD_PAGE_BUTTON, module.mcPageButton)
             json.put(KEY_HIDE_FINGERPRINT, module.hideFingerprint)
             json.put(KEY_MOTION_COVER, module.motionCover)
+            json.put(KEY_MOTION_SHADE_COVER, module.motionShadeCover)
             json.put(KEY_MOTION_ON_DATA, module.motionOnData)
             json.put(KEY_HD_COVER, module.hdCover)
             json.put(KEY_FORCE_COLON, module.forceColon)
@@ -100,8 +102,8 @@ object SettingsBackup {
             }
             json.put(KEY_FP_AVOID, module.fpAvoid)
             json.put(KEY_TRANSIT, module.transit)
-            json.put(KEY_HYPERLIGHT_COMPAT, module.hyperLightCompat)
             json.put(KEY_HYPERLIGHT_SFG_API, module.hyperLightSfgApi)
+            json.put(KEY_HYPERPOSTER_COMPAT, module.hyperPosterCompat)
             json.put(KEY_WALLPAPER_TRANSITION_BLUR, module.wallpaperTransitionBlur)
             if (alive) {
                 // Written whole rather than key by key, because the map is built from the module's
@@ -153,6 +155,9 @@ object SettingsBackup {
             }
             if (obj.has(KEY_MOTION_COVER)) {
                 ModuleBridge.setMotionCover(context, obj.getBoolean(KEY_MOTION_COVER))
+            }
+            if (obj.has(KEY_MOTION_SHADE_COVER)) {
+                ModuleBridge.setMotionShadeCover(context, obj.getBoolean(KEY_MOTION_SHADE_COVER))
             }
             if (obj.has(KEY_MOTION_ON_DATA)) {
                 ModuleBridge.setMotionOnData(context, obj.getBoolean(KEY_MOTION_ON_DATA))
@@ -215,11 +220,11 @@ object SettingsBackup {
             if (obj.has(KEY_TRANSIT)) {
                 ModuleBridge.setTransit(context, obj.getBoolean(KEY_TRANSIT))
             }
-            if (obj.has(KEY_HYPERLIGHT_COMPAT)) {
-                ModuleBridge.setHyperLightCompat(context, obj.getBoolean(KEY_HYPERLIGHT_COMPAT))
-            }
             if (obj.has(KEY_HYPERLIGHT_SFG_API)) {
                 ModuleBridge.setHyperLightSfgApi(context, obj.getBoolean(KEY_HYPERLIGHT_SFG_API))
+            }
+            if (obj.has(KEY_HYPERPOSTER_COMPAT)) {
+                ModuleBridge.setHyperPosterCompat(context, obj.getBoolean(KEY_HYPERPOSTER_COMPAT))
             }
             if (obj.has(KEY_WALLPAPER_TRANSITION_BLUR)) {
                 ModuleBridge.setWallpaperTransitionBlur(

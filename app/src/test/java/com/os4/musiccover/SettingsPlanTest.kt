@@ -31,7 +31,7 @@ class SettingsPlanTest {
             SettingSpec.LYRIC_TRANS_WEIGHT.key,
         )
         assertEquals(module, app)
-        assertEquals(40, SettingsPlan.specs.size)
+        assertEquals(42, SettingsPlan.specs.size)
     }
 
     @Test

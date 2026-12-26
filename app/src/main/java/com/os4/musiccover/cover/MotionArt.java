@@ -175,10 +175,8 @@ public final class MotionArt {
                 boolean sameAlbum = AlbumMatch.matches(albumTitle, album);
                 Xp.log("[" + TAG + "] album " + s[1] + " \"" + albumTitle + "\" sameAlbum="
                         + sameAlbum + " motion=" + (master != null));
-                if (sameAlbum) {
-                    // Exact album edition matched: return its motion artwork if present,
-                    // never substitute another edition's video.
-                    return master == null ? null : new Found(s[1], albumTitle, master);
+                if (sameAlbum && master != null) {
+                    return new Found(s[1], albumTitle, master);
                 }
             }
         }
@@ -188,7 +186,7 @@ public final class MotionArt {
 
     private static Found checkAlbumCandidates(String cc, List<String> albumIds, String title,
                                               String album, long durationMs) {
-        int count = Math.min(albumIds.size(), 3);
+        int count = Math.min(albumIds.size(), MAX_CANDIDATES);
         if (count == 0) return null;
         List<java.util.concurrent.Future<String>> pages = new ArrayList<>();
         for (int k = 0; k < count; k++) {
@@ -232,7 +230,7 @@ public final class MotionArt {
     }
 
     /** The search page's albums matching `album` and loosely `artist`, as albumIds. */
-    private static List<String> albumsOf(String page, String album, String artist) {
+    static List<String> albumsOf(String page, String album, String artist) {
         List<String> out = new ArrayList<>();
         JSONArray sections = sections(page);
         if (sections == null) return out;
@@ -247,7 +245,7 @@ public final class MotionArt {
                 if (it == null) continue;
                 JSONObject cd = it.optJSONObject("contentDescriptor");
                 if (cd == null || !"album".equals(cd.optString("kind"))) continue;
-                if (!AlbumMatch.matches(it.optString("title", ""), album)) continue;
+                if (!AlbumMatch.matches(itemTitle(it), album)) continue;
                 String by = subtitleArtist(it);
                 if (!who.isEmpty() && !by.isEmpty() && !norm(by).contains(who)
                         && !who.contains(norm(by))) {
@@ -285,7 +283,7 @@ public final class MotionArt {
     }
 
     /** The search page's songs titled like this one, as {songId, albumId}, in its order. */
-    private static List<String[]> songsOf(String page, String title, String artist) {
+    static List<String[]> songsOf(String page, String title, String artist) {
         List<String[]> out = new ArrayList<>();
         JSONArray sections = sections(page);
         if (sections == null) return out;
@@ -301,7 +299,7 @@ public final class MotionArt {
                 if (it == null) continue;
                 JSONObject cd = it.optJSONObject("contentDescriptor");
                 if (cd == null || !"song".equals(cd.optString("kind"))) continue;
-                if (!want.equals(norm(stripFeat(it.optString("title", ""))))) continue;
+                if (!want.equals(norm(stripFeat(itemTitle(it))))) continue;
                 String by = subtitleArtist(it);
                 // The artist as a loose check: the store may spell it in the other script.
                 if (!who.isEmpty() && !by.isEmpty() && !norm(by).contains(who)
@@ -321,6 +319,22 @@ public final class MotionArt {
 
     private static final Pattern ALBUM_URL = Pattern.compile("/album/(?:[^/?]+/)?(\\d+)\\?i=(\\d+)");
     private static final Pattern ALBUM_PAGE_URL = Pattern.compile("/album/(?:[^/?]+/)?(\\d+)(?:[/?#]|$)");
+
+    /**
+     * Reads an item's title from Apple Music's search JSON: top-search results use `title`,
+     * while dedicated album shelf items (`square-section - album`) place it in `titleLinks[0].title`.
+     */
+    static String itemTitle(JSONObject it) {
+        if (it == null) return "";
+        String t = it.optString("title", "");
+        if (!t.isEmpty()) return t;
+        JSONArray links = it.optJSONArray("titleLinks");
+        if (links != null && links.length() > 0) {
+            JSONObject l = links.optJSONObject(0);
+            if (l != null) return l.optString("title", "");
+        }
+        return "";
+    }
 
     private static String subtitleArtist(JSONObject it) {
         JSONArray links = it.optJSONArray("subtitleLinks");

@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
 data class LockShadeUiConfig(
     val coverScaleEnabled: Boolean = false,
     val coverScaleRatio: Float = 1.2f,
-    val bgBlurRadius: Int = 50,
+    val bgBlurRadius: Int = 0,
     val coverMaterial: Int = MATERIAL_SOFT_GLASS,
     val coverBlurRadius: Int = 100,
     val coverGlassBlurRadius: Int = 40,
@@ -26,21 +26,25 @@ data class LockShadeUiConfig(
     val bgSplit: Boolean = false,
     val bgRev: Int = 0,
     val noSink: Boolean = false,
-    val clearAll: Boolean = true,
+    val clearAll: Boolean = false,
     val shadeStyle: Int = STYLE_SOFT_GLASS,
     val classicDesktopBlurRadius: Int = DEFAULT_CLASSIC_DESKTOP_BLUR,
     val classicWallpaperBlurRadius: Int = DEFAULT_CLASSIC_WALLPAPER_BLUR,
     val classicFadeEndPercent: Int = DEFAULT_CLASSIC_FADE_END_PERCENT,
+    val topRightCcPull: Boolean = false,
+    val phoneLandscapeEnabled: Boolean = false,
 ) {
     fun normalized(): LockShadeUiConfig = copy(
+        coverScaleEnabled = false,
         coverScaleRatio = coverScaleRatio.coerceIn(0.0f, 4.0f),
-        bgBlurRadius = bgBlurRadius.coerceIn(0, 150),
+        bgBlurRadius = 0,
         coverMaterial = if (coverMaterial == MATERIAL_SOFT_GLASS) MATERIAL_SOFT_GLASS else MATERIAL_BLUR,
         coverBlurRadius = coverBlurRadius.coerceIn(0, 150),
         coverGlassBlurRadius = coverGlassBlurRadius.coerceIn(0, 160),
         coverRefractionRatio = coverRefractionRatio.coerceIn(0.0f, 4.0f),
         bgSource = if (bgSource == BG_CUSTOM) BG_CUSTOM else BG_SYSTEM,
         bgRev = bgRev.coerceAtLeast(0),
+        clearAll = false,
         shadeStyle = if (shadeStyle == STYLE_CLASSIC_BLUR) STYLE_CLASSIC_BLUR else STYLE_SOFT_GLASS,
         classicDesktopBlurRadius = classicDesktopBlurRadius.coerceIn(0, 150),
         classicWallpaperBlurRadius = classicWallpaperBlurRadius.coerceIn(0, 100),
@@ -66,6 +70,8 @@ data class LockShadeUiConfig(
         obj.put("classicDesktopBlurRadius", c.classicDesktopBlurRadius)
         obj.put("classicWallpaperBlurRadius", c.classicWallpaperBlurRadius)
         obj.put("classicFadeEndPercent", c.classicFadeEndPercent)
+        obj.put("topRightCcPull", c.topRightCcPull)
+        obj.put("phoneLandscapeEnabled", c.phoneLandscapeEnabled)
         return obj.toString()
     }
 
@@ -106,6 +112,8 @@ data class LockShadeUiConfig(
                     classicDesktopBlurRadius = obj.optInt("classicDesktopBlurRadius", DEFAULT.classicDesktopBlurRadius),
                     classicWallpaperBlurRadius = obj.optInt("classicWallpaperBlurRadius", DEFAULT.classicWallpaperBlurRadius),
                     classicFadeEndPercent = obj.optInt("classicFadeEndPercent", DEFAULT.classicFadeEndPercent),
+                    topRightCcPull = obj.optBoolean("topRightCcPull", DEFAULT.topRightCcPull),
+                    phoneLandscapeEnabled = obj.optBoolean("phoneLandscapeEnabled", DEFAULT.phoneLandscapeEnabled),
                 ).normalized()
             } catch (_: Throwable) {
                 DEFAULT

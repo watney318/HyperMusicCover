@@ -40,22 +40,64 @@ public final class HyperLightSfgBridge {
         return !apiSettingEnabled;
     }
 
-    /** True when the user selected HyperLight SFG API mode (mutually exclusive with legacy compat). */
+    /**
+     * Full fallback-aware policy check: when API mode is requested but the provider snapshot is
+     * not yet available (boot race / transient IPC miss) or HyperLight is using Liquid Glass
+     * instead of Soft Glass, keep legacy lockscreen classification active so normal notification
+     * rows never fall into an unguarded dark state.
+     */
+    public static boolean shouldUseLegacyMaterialCompat(
+            boolean apiSettingEnabled,
+            boolean snapshotAvailable,
+            boolean softGlassEnabled,
+            boolean liquidGlassEnabled) {
+        if (!apiSettingEnabled) {
+            return true;
+        }
+        if (!snapshotAvailable) {
+            return true;
+        }
+        return !softGlassEnabled && liquidGlassEnabled;
+    }
+
+    /** True when the user selected HyperLight SFG API mode. */
     public static boolean isApiRequested() {
         return Settings.HYPERLIGHT_SFG_API.on();
     }
 
-    /** True when legacy compatibility hooks should operate. */
+    private static HyperLightSoftGlassClient ensureReadyIfRequested() {
+        if (!Settings.HYPERLIGHT_SFG_API.on()) {
+            return null;
+        }
+        HyperLightSoftGlassClient c = sClient;
+        if (c == null) {
+            Context app = sAppCtx != null ? sAppCtx : Main.sAppCtx;
+            if (app != null) {
+                ensureStarted(app);
+                c = sClient;
+            }
+        }
+        if (c != null && !c.getSnapshot().available) {
+            c.refreshIfUnavailable();
+        }
+        return c;
+    }
+
+    /** True when legacy compatibility hooks should operate (including safe fallback when SFG API is unavailable). */
     public static boolean isLegacyCompatActive() {
-        return shouldUseLegacyMaterialCompat(Settings.HYPERLIGHT_SFG_API.on());
+        if (!Settings.HYPERLIGHT_SFG_API.on()) {
+            return true;
+        }
+        HyperLightSoftGlassClient c = ensureReadyIfRequested();
+        HyperLightSoftGlassClient.Snapshot snap = c != null
+                ? c.getSnapshot() : HyperLightSoftGlassClient.Snapshot.empty();
+        return shouldUseLegacyMaterialCompat(
+                true, snap.available, snap.softGlassEnabled, snap.liquidGlassEnabled);
     }
 
     /** True when API mode is selected AND HyperLight reports soft glass enabled. */
     public static boolean isApiMaterialActive() {
-        if (!Settings.HYPERLIGHT_SFG_API.on()) {
-            return false;
-        }
-        HyperLightSoftGlassClient c = sClient;
+        HyperLightSoftGlassClient c = ensureReadyIfRequested();
         if (c == null) {
             return false;
         }
@@ -232,13 +274,25 @@ public final class HyperLightSfgBridge {
     }
 
     public static String describe() {
-        HyperLightSoftGlassClient.Snapshot s = snapshot();
+        HyperLightSoftGlassClient c = sClient;
+        HyperLightSoftGlassClient.Snapshot s = c != null
+                ? c.getSnapshot() : HyperLightSoftGlassClient.Snapshot.empty();
+        String err = c != null ? c.getLastError() : (isApiRequested() ? "not_started" : "");
         return "req=" + isApiRequested()
-                + ",active=" + isApiMaterialActive()
+                + ",active=" + shouldUseApiMaterial(isApiRequested(), s.available, s.softGlassEnabled)
+                + ",legacy=" + shouldUseLegacyMaterialCompat(
+                        isApiRequested(), s.available, s.softGlassEnabled, s.liquidGlassEnabled)
                 + ",avail=" + s.available
                 + ",soft=" + s.softGlassEnabled
                 + ",liquid=" + s.liquidGlassEnabled
                 + ",unify=" + s.unifyEnabled
-                + ",rev=" + s.revision;
+                + ",mat=" + s.materialActive
+                + ",bgLock=" + String.format(java.util.Locale.US, "%.2f", s.bgBrightnessLockscreen)
+                + ",offLock=" + String.format(java.util.Locale.US, "%.2f", s.offsetLockscreen)
+                + ",gBlur=" + s.glassBlurPercent
+                + ",bBlur=" + s.backgroundBlurPercent
+                + ",tintN=" + s.notificationTint.active
+                + ",rev=" + s.revision
+                + (err.isEmpty() ? "" : ",err=" + err);
     }
 }

@@ -1,5 +1,8 @@
 package com.os4.musiccover.ui.screen.features
 
+import android.app.WallpaperManager
+import android.content.Context
+import android.os.Build
 import com.os4.musiccover.ui.util.nextCard
 import com.os4.musiccover.ui.util.AppCard
 import com.os4.musiccover.ui.util.firstCard
@@ -23,10 +26,57 @@ import com.os4.musiccover.app.SettingsStore
 import com.os4.musiccover.R
 import com.os4.musiccover.ui.component.SettingsNotices
 import com.os4.musiccover.ui.util.PageScaffold
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import com.os4.musiccover.ui.util.AppDropdownPreference
+
+private const val HYPERPOSTER_PACKAGE = "com.hyper.poster"
+
+private data class HyperPosterProbeStatus(
+    val checked: Boolean = false,
+    val installed: Boolean = false,
+    val active: Boolean = false,
+)
+
+/**
+ * Pure-Android probe run in the settings app process (must not load SystemUI/Xposed classes).
+ * Prefers SystemUI's live report when available, and falls back to local [WallpaperManager].
+ */
+private fun probeHyperPosterStatus(
+    context: Context,
+    systemUiActive: Boolean?,
+): HyperPosterProbeStatus {
+    val installed = try {
+        context.packageManager.getPackageInfo(HYPERPOSTER_PACKAGE, 0)
+        true
+    } catch (_: Throwable) {
+        false
+    }
+    val localActive = try {
+        val wm = WallpaperManager.getInstance(context)
+        val lockMatch = if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                wm?.getWallpaperInfo(WallpaperManager.FLAG_LOCK)?.packageName == HYPERPOSTER_PACKAGE
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            false
+        }
+        lockMatch || wm?.wallpaperInfo?.packageName == HYPERPOSTER_PACKAGE
+    } catch (_: Throwable) {
+        false
+    }
+    val active = systemUiActive ?: localActive
+    return HyperPosterProbeStatus(
+        checked = true,
+        installed = installed || active,
+        active = active,
+    )
+}
 
 /**
  * The notification shade's settings: the album cover as a moving background behind the shade.
@@ -51,6 +101,7 @@ internal fun ShadePageView(
     // it: "not loaded" is as wrong a thing to show a phone that is still starting SystemUI as
     // "on" is to show one where the feature is off.
     var asked by remember { mutableStateOf(false) }
+    var hyperPosterStatus by remember { mutableStateOf(HyperPosterProbeStatus()) }
     // A setting the module did not acknowledge means it went away under this page - SystemUI
     // restarting while the page stayed open. What the page shows is then only what it last
     // heard, so it greys out and asks again; the setting itself is kept and sent on its return.
@@ -62,7 +113,17 @@ internal fun ShadePageView(
         }
     }
     LaunchedEffect(refreshKey, lost) {
-        module = ModuleBridge.queryAlive(context)
+        var latest = ModuleBridge.queryAlive(context)
+        val probe = withContext(Dispatchers.IO) {
+            probeHyperPosterStatus(context, latest.hyperPosterActive)
+        }
+        hyperPosterStatus = probe
+        // Auto-sync the compatibility switch to the detected HyperPoster super wallpaper state.
+        if (latest.hyperPosterCompat != probe.active) {
+            latest = latest.copy(hyperPosterCompat = probe.active)
+            ModuleBridge.setHyperPosterCompat(context, probe.active)
+        }
+        module = latest
         asked = true
     }
     // Only an answer can put this switch on. The key is missing in two cases - nothing answered,
@@ -138,10 +199,7 @@ internal fun ShadePageView(
                             checked = module.lockShade,
                             enabled = compatEnabled,
                             onCheckedChange = { on ->
-                                module = module.copy(
-                                    lockShade = on,
-                                    hyperLightCompat = if (on) false else module.hyperLightCompat,
-                                )
+                                module = module.copy(lockShade = on)
                                 ModuleBridge.setLockShade(context, on)
                             },
                         )
@@ -161,19 +219,26 @@ internal fun ShadePageView(
                     }
                 }
 
-                SmallTitle(text = stringResource(R.string.shade_section_compat))
+                SmallTitle(text = stringResource(R.string.shade_section_hyperposter))
                 AppCard(modifier = Modifier.nextCard()) {
+                    val hpSummary = when {
+                        !hyperPosterStatus.checked ->
+                            stringResource(R.string.hyperposter_compat_status_checking)
+                        hyperPosterStatus.active ->
+                            stringResource(R.string.hyperposter_compat_status_active)
+                        !hyperPosterStatus.installed ->
+                            stringResource(R.string.hyperposter_compat_status_not_installed)
+                        else ->
+                            stringResource(R.string.hyperposter_compat_status_inactive)
+                    }
                     SwitchPreference(
-                        title = stringResource(R.string.shade_hyperlight_compat),
-                        summary = stringResource(R.string.shade_hyperlight_compat_summary),
-                        checked = module.hyperLightCompat,
+                        title = stringResource(R.string.hyperposter_compat_enabled),
+                        summary = hpSummary,
+                        checked = module.hyperPosterCompat,
                         enabled = compatEnabled,
                         onCheckedChange = { on ->
-                            module = module.copy(
-                                hyperLightCompat = on,
-                                lockShade = if (on) false else module.lockShade,
-                            )
-                            ModuleBridge.setHyperLightCompat(context, on)
+                            module = module.copy(hyperPosterCompat = on)
+                            ModuleBridge.setHyperPosterCompat(context, on)
                         },
                     )
                 }

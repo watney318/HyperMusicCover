@@ -136,6 +136,7 @@ public final class ShadeLayer {
         sLastDriven = 0f;
         sLastShade = 0f;
         sLastCentre = 0f;
+        LockShadeController.onControlCenterExpansion(0f);
     }
 
     // ------------------------------------------------------------------ driving
@@ -156,7 +157,9 @@ public final class ShadeLayer {
      * main thread; if it ever does not, the drive is moved there, because it touches a view.
      */
     static void onCentreExpansion(float f) {
-        sCentreExpansion = clamp01(f);
+        final float clamped = clamp01(f);
+        sCentreExpansion = clamped;
+        LockShadeController.onControlCenterExpansion(clamped);
         if (Looper.myLooper() == Looper.getMainLooper()) drive();
         else UI.post(DRIVE);
     }

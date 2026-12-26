@@ -447,16 +447,11 @@ final class LyricView extends View {
     private int drawnLeft;
 
     private int bandLeftOffset() {
-        if (!HyperLightCompat.isLandscape()) return 0;
-        return HyperLightCompat.landscapeLeftColumn()[0];
+        return 0;
     }
 
     private int bandSpanWidth() {
-        int full = getWidth();
-        if (!HyperLightCompat.isLandscape()) return full;
-        int[] col = HyperLightCompat.landscapeLeftColumn();
-        int span = col[1] - col[0];
-        return span > 0 ? Math.min(full, span) : full;
+        return getWidth();
     }
 
     private int shortSide() {
@@ -1960,10 +1955,6 @@ final class LyricView extends View {
      * follow the card in and out exactly as they follow it while it is up.
      */
     private float bandFloor() {
-        if (HyperLightCompat.isLandscape()) {
-            getLocationOnScreen(loc);
-            return loc[1] + getHeight() - 32f * density;
-        }
         return ClockCollapse.unzoomY(this, LockLyrics.bandBottomOnScreen());
     }
 

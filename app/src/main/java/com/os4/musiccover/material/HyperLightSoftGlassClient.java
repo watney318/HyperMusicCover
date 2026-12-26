@@ -23,6 +23,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 
 import com.os4.musiccover.Gen;
@@ -272,6 +273,19 @@ public final class HyperLightSoftGlassClient {
     private volatile String clientVersion = "";
     private volatile Snapshot snapshot = Snapshot.empty();
     private volatile boolean started = false;
+    private volatile boolean observerRegistered = false;
+    private volatile String lastError = "";
+    private volatile long lastRefreshAttemptMs = 0L;
+    private int bootRetryIndex = 0;
+    private static final long[] BOOT_RETRY_DELAYS_MS = {1500L, 5000L, 15000L};
+    private static final long THROTTLED_RETRY_MS = 3000L;
+    private final Runnable bootRetryRunnable = () -> {
+        if (!started || snapshot.available || executor.isShutdown()) {
+            return;
+        }
+        ensureObserverRegistered();
+        refreshAsync();
+    };
     private ContentObserver observer;
 
     private static final Map<View, long[]> sAppliedHash =
@@ -480,33 +494,67 @@ public final class HyperLightSoftGlassClient {
         return u;
     }
 
+    private synchronized void ensureObserverRegistered() {
+        if (!started || observerRegistered) {
+            return;
+        }
+        try {
+            ContentResolver cr = appContext.getContentResolver();
+            if (observer == null) {
+                observer = new ContentObserver(mainHandler) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        refreshAsync();
+                    }
+                };
+            }
+            Gen.observer(cr, notifyUri(), false, observer);
+            observerRegistered = true;
+        } catch (Throwable t) {
+            observerRegistered = false;
+            lastError = "obs:" + t.getClass().getSimpleName();
+        }
+    }
+
+    private void scheduleBootRetryIfNeeded() {
+        if (!started || snapshot.available || executor.isShutdown()) {
+            return;
+        }
+        final long delay;
+        synchronized (this) {
+            if (bootRetryIndex >= BOOT_RETRY_DELAYS_MS.length) {
+                return;
+            }
+            delay = BOOT_RETRY_DELAYS_MS[bootRetryIndex++];
+        }
+        mainHandler.removeCallbacks(bootRetryRunnable);
+        mainHandler.postDelayed(bootRetryRunnable, delay);
+    }
+
     public void start() {
         if (started || executor.isShutdown()) {
             return;
         }
         started = true;
-        try {
-            ContentResolver cr = appContext.getContentResolver();
-            observer = new ContentObserver(mainHandler) {
-                @Override
-                public void onChange(boolean selfChange) {
-                    refreshAsync();
-                }
-            };
-            Gen.observer(cr, notifyUri(), false, observer);
-        } catch (Throwable ignored) {
+        synchronized (this) {
+            bootRetryIndex = 0;
         }
+        ensureObserverRegistered();
         refreshAsync();
     }
 
     public void stop() {
         started = false;
-        if (observer != null) {
-            try {
-                Gen.unobserver(appContext.getContentResolver(), observer);
-            } catch (Throwable ignored) {
+        mainHandler.removeCallbacks(bootRetryRunnable);
+        synchronized (this) {
+            observerRegistered = false;
+            if (observer != null) {
+                try {
+                    Gen.unobserver(appContext.getContentResolver(), observer);
+                } catch (Throwable ignored) {
+                }
+                observer = null;
             }
-            observer = null;
         }
         if (!executor.isShutdown()) {
             try {
@@ -527,10 +575,35 @@ public final class HyperLightSoftGlassClient {
         return snapshot;
     }
 
+    public String getLastError() {
+        return lastError;
+    }
+
+    public boolean isObserverRegistered() {
+        return observerRegistered;
+    }
+
+    /** Triggers a throttled background reconnect when the initial boot fetch did not succeed. */
+    public void refreshIfUnavailable() {
+        if (!started || snapshot.available || executor.isShutdown()) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (lastRefreshAttemptMs != 0L && (now - lastRefreshAttemptMs) < THROTTLED_RETRY_MS) {
+            return;
+        }
+        lastRefreshAttemptMs = now;
+        if (!observerRegistered) {
+            mainHandler.post(this::ensureObserverRegistered);
+        }
+        refreshAsync();
+    }
+
     public void refreshAsync() {
         if (executor.isShutdown()) {
             return;
         }
+        lastRefreshAttemptMs = SystemClock.uptimeMillis();
         try {
             executor.execute(this::refreshNow);
         } catch (Throwable ignored) {
@@ -538,6 +611,9 @@ public final class HyperLightSoftGlassClient {
     }
 
     public Snapshot refreshNow() {
+        if (started && !observerRegistered) {
+            mainHandler.post(this::ensureObserverRegistered);
+        }
         try {
             Bundle res = appContext.getContentResolver().call(
                     callUri(), METHOD_GET_SNAPSHOT, null, buildCallExtras());
@@ -548,6 +624,11 @@ public final class HyperLightSoftGlassClient {
                         || next.softGlassEnabled != snapshot.softGlassEnabled
                         || next.liquidGlassEnabled != snapshot.liquidGlassEnabled;
                 snapshot = next;
+                lastError = "";
+                synchronized (this) {
+                    bootRetryIndex = 0;
+                }
+                mainHandler.removeCallbacks(bootRetryRunnable);
                 if (changed && listener != null && started) {
                     mainHandler.post(() -> {
                         if (started) {
@@ -557,7 +638,11 @@ public final class HyperLightSoftGlassClient {
                 }
                 return next;
             }
-        } catch (Throwable ignored) {
+            lastError = "null_reply";
+            scheduleBootRetryIfNeeded();
+        } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName();
+            scheduleBootRetryIfNeeded();
         }
         return snapshot;
     }

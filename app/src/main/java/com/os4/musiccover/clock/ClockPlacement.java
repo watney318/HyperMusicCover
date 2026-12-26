@@ -20,6 +20,17 @@ public final class ClockPlacement {
         return blockTop + (headerHeight > 0f ? headerHeight + gap : 0f);
     }
 
+    /**
+     * Upward push distance when notifications reach the cover clock's bottom.
+     * The cover clock keeps its configured size and is pushed straight off the top of the screen
+     * (matching native lockscreen behavior once the clock reaches its minimum height).
+     */
+    public static float coverPushUpShift(float clockBottom, float roomBelow) {
+        if (!Float.isFinite(clockBottom) || !Float.isFinite(roomBelow)) return 0f;
+        float overflow = clockBottom - roomBelow;
+        return overflow > 0f ? overflow : 0f;
+    }
+
     /** The card/material progress is valid even before a clock can be measured. */
     public static float progress(float from, float to, float t, float lag) {
         float p = Math.max(0f, Math.min(1f, t));

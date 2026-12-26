@@ -320,7 +320,15 @@ internal object DateStatus {
     private fun active(): Boolean = enabled() && lastAlive
 
     /** True while DateStatus renders DND (勿扰) next to the clock date instead of at bottom. */
-    @JvmStatic fun hidesZenAtBottom(): Boolean = active()
+    @JvmStatic fun hidesZenAtBottom(): Boolean {
+        if (!enabled()) return false
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val alive = hostAlive()
+            if (alive != lastAlive) later()
+            return alive
+        }
+        return lastAlive
+    }
 
     /** Last observed NotificationNumStateView for external bottom-bar sync/hiding. */
     @JvmStatic fun numStateView(): View? = numStateRef?.get()

@@ -53,7 +53,6 @@ public final class LockShadeTouch {
     private static float sLastX;
     private static float sLastY;
     private static boolean sDownInDrawnRows;
-    private static boolean sDownInClearAll;
     private static boolean sDownInCountBar;
     private static boolean sDownInNumUnfoldArea;
     private static boolean sDownInNumStatePullZone;
@@ -100,6 +99,11 @@ public final class LockShadeTouch {
 
     private LockShadeTouch() {}
 
+    /** True while an active touch stream is being dispatched directly to NSSL. */
+    public static boolean isNsslTouchActive() {
+        return sDirectTargetIsNssl && sDirectTarget != null;
+    }
+
     /** True if the last settled OPEN touch was handled by a card, shortcut, bar, or shade gesture. */
     public static boolean shouldCancelLockTap() {
         return sLastConsumedForTapCancel;
@@ -118,6 +122,9 @@ public final class LockShadeTouch {
         int state = LockShadeController.state();
         if (state == LockShadeState.ARMED) {
             return LockShadeController.isPullCapturing();
+        }
+        if (LockShadeController.isTopRightCcPulling()) {
+            return true;
         }
         if (LockShadeController.isNativeSwitchDragging()) {
             return true;
@@ -160,6 +167,9 @@ public final class LockShadeTouch {
         if (ev == null) return false;
         if (LockShadeController.isPullOrArmed() && LockShadeController.isPullCapturing()) {
             return LockShadeController.handlePullStreamEvent(ev);
+        }
+        if (LockShadeController.isTopRightCcPulling()) {
+            return LockShadeController.dispatchTopRightCcPullEvent(ev);
         }
         if (LockShadeController.isNativeSwitchDragging()) {
             return LockShadeController.handleActiveNativeSwitchEvent(ev);
@@ -244,18 +254,27 @@ public final class LockShadeTouch {
 
             LockShadeController.prepareHostForOpenTouch();
 
+            if (LockShadeController.isTopRightCcPullCoordinate(sDownX, sDownY)
+                    && LockShadeController.beginTopRightCcPull(ev)) {
+                sDirectTarget = null;
+                sDirectTargetIsShortcut = false;
+                sDirectTargetIsNssl = false;
+                sMode = MODE_NONE;
+                sLastConsumedForTapCancel = true;
+                return true;
+            }
+
             boolean downInIslandBottomStrip = MiniPlayerRuntime.isInBottomEdgeStrip(sDownX, sDownY);
-            sDownInClearAll = !downInIslandBottomStrip && LockShadeLayout.isPointInClearAll(sDownX, sDownY);
             boolean inNumState = isCurrentlyInNumberState();
             boolean numCountVisible = inNumState && LockShadeLayout.isNumStateCountVisible();
-            sDownInCountBar = !downInIslandBottomStrip && !sDownInClearAll && numCountVisible
+            sDownInCountBar = !downInIslandBottomStrip && numCountVisible
                     && LockShadeLayout.isPointInCountBar(sDownX, sDownY);
             int rootW = (root != null && root.getWidth() > 0) ? root.getWidth() : Math.max(1, Main.sScreenW);
-            boolean hitNumRegion = !downInIslandBottomStrip && !sDownInClearAll && numCountVisible
+            boolean hitNumRegion = !downInIslandBottomStrip && numCountVisible
                     && (sDownInCountBar || isPointInNumStateUnfoldArea(sDownX, sDownY, rootW, rootH));
-            boolean downInShortcuts = !downInIslandBottomStrip && !sDownInClearAll && !hitNumRegion
+            boolean downInShortcuts = !downInIslandBottomStrip && !hitNumRegion
                     && isPointInShortcutArea(sDownX, sDownY);
-            boolean downInBottomBar = sDownInClearAll || sDownInCountBar;
+            boolean downInBottomBar = sDownInCountBar;
             sDownInDrawnRows = !downInIslandBottomStrip && !downInBottomBar && !hitNumRegion && !downInShortcuts
                     && isPointInsideDrawnRowsCached(nssl, ev.getDownTime(), sDownX, sDownY);
             sDownInNumUnfoldArea = hitNumRegion && !downInShortcuts && !sDownInDrawnRows;
@@ -283,14 +302,6 @@ public final class LockShadeTouch {
             sVelocityTracker.addMovement(ev);
             sTouchVel.reset(sDownY, ev.getEventTime());
 
-            if (sDownInClearAll) {
-                sDirectTarget = null;
-                sDirectTargetIsShortcut = false;
-                sDirectTargetIsNssl = false;
-                sMode = MODE_OBSERVING;
-                sLastConsumedForTapCancel = true;
-                return true;
-            }
             if (downInShortcuts) {
                 View shortcuts = LockShadeController.currentBottomShortcutsView();
                 if (shortcuts != null && dispatchDirectTouch(shortcuts, ev)) {
@@ -387,9 +398,6 @@ public final class LockShadeTouch {
                 sLastConsumedForTapCancel = true;
                 return true;
             }
-            if (sDownInClearAll) {
-                return true;
-            }
             if (sDownInNumUnfoldArea) {
                 if (sNumSwiped) {
                     sLastConsumedForTapCancel = true;
@@ -477,7 +485,8 @@ public final class LockShadeTouch {
                 return true;
             }
 
-            if (LockShadeController.hasNativeSwitchController()
+            if (!LockShadeController.isTopRightCcPullMode()
+                    && LockShadeController.hasNativeSwitchController()
                     && LockShadeController.tryForwardNativeSwitchEvent(ev, chain)) {
                 MiniPlayerRuntime.cancelPressed();
                 cancelDirectTarget(ev);
@@ -487,12 +496,12 @@ public final class LockShadeTouch {
             }
 
             View root = LockShadeController.currentRootView();
-            boolean isLandscape = HyperLightCompat.isLandscape();
             boolean isRtl = root != null && root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
 
-            if (!LockShadeController.hasNativeSwitchController()
+            if (!LockShadeController.isTopRightCcPullMode()
+                    && !LockShadeController.hasNativeSwitchController()
                     && !sDownInDrawnRows
-                    && shouldStartHorizontalSwitch(dx, dy, slop, isRtl, isLandscape)
+                    && shouldStartHorizontalSwitch(dx, dy, slop, isRtl, false)
                     && LockShadeController.canSwitchToControlCenter()) {
                 sMode = MODE_SWITCH_CC;
                 sLastConsumedForTapCancel = true;
@@ -517,17 +526,13 @@ public final class LockShadeTouch {
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             cancelPendingLongPress();
-            boolean wasInClearAll = sDownInClearAll;
             boolean wasInCountBar = sDownInCountBar;
-            boolean wasInBottomBar = wasInClearAll || wasInCountBar;
+            boolean wasInBottomBar = wasInCountBar;
             boolean wasNumUnfoldArea = sDownInNumUnfoldArea;
             boolean wasNumPendingClick = sNumPendingClick;
             boolean wasNumSwiped = sNumSwiped;
             int numMode = sMode;
             float numAnchorY = sNumUnfoldAnchorY;
-            boolean tappedClearAll = action == MotionEvent.ACTION_UP
-                    && wasInClearAll
-                    && !sMovedBeyondSlop;
             boolean tappedCountBar = action == MotionEvent.ACTION_UP
                     && wasInCountBar
                     && !wasNumUnfoldArea
@@ -553,11 +558,6 @@ public final class LockShadeTouch {
                 dispatchDirectTouch(direct, ev);
             }
             resetTracking();
-            if (tappedClearAll) {
-                sLastConsumedForTapCancel = true;
-                LockShadeLayout.performClearAll();
-                return true;
-            }
             if (tappedCountBar) {
                 sLastConsumedForTapCancel = true;
                 if (direct == null || !Boolean.FALSE.equals(NumState.INSTANCE.getInNumber())) {
@@ -624,7 +624,6 @@ public final class LockShadeTouch {
     /** Answers {@code NSSL/Injector#isInScrollableRegion(MotionEvent)} during built-in LockShade. */
     public static Boolean isInScrollableRegion(View stack, MotionEvent ev) {
         if (!HyperLightCompat.isBuiltInActive()) return null;
-        if (sDownInClearAll) return Boolean.FALSE;
         if (sDownInCountBar) return Boolean.TRUE;
         if (ev == null) {
             return Boolean.valueOf(sDownInDrawnRows || sDownInNumStatePullZone || sNsslOwnsGesture);
@@ -761,6 +760,26 @@ public final class LockShadeTouch {
     }
 
     // ------------------------------------------------------------------ Pure decision rules
+
+    /**
+     * Returns true when a top-edge {@code ACTION_DOWN} while LockShade is settled {@code OPEN}
+     * falls inside the lockscreen-style top-right Control Center pull-down zone (top-left in RTL).
+     */
+    public static boolean isPointInTopRightCcPullZone(
+            float rawX,
+            float rawY,
+            int screenWidthPx,
+            int topZoneHeightPx,
+            int safeLeftPx,
+            int safeRightPx,
+            boolean isRtl,
+            boolean splitControlCenter) {
+        if (!splitControlCenter || screenWidthPx <= 0 || topZoneHeightPx <= 0) return false;
+        if (rawY < 0f || rawY > topZoneHeightPx) return false;
+        if (rawX < safeLeftPx || rawX > (screenWidthPx - safeRightPx)) return false;
+        float mid = screenWidthPx * 0.5f;
+        return isRtl ? rawX < mid : rawX >= mid;
+    }
 
     /** Portrait horizontal gesture away from notifications towards Control Center side. */
     public static boolean shouldStartHorizontalSwitch(
@@ -930,33 +949,20 @@ public final class LockShadeTouch {
         sTmpOemNumRect.setEmpty();
         sTmpAffordance[0] = 0;
         boolean hasOemRect = LockShadeController.readNumStateSwipeRegion(sTmpOemNumRect, sTmpAffordance);
-        boolean landscape = LockShadeLayout.isLandscapeDualColumn();
-        int affW = landscape ? 0 : sTmpAffordance[0];
-        boolean hasMirror = LockShadeLayout.copyNumStateTouchableRect(
-                screenW, affW, !landscape, sTmpCountBarRect);
-        if (!landscape) {
-            if (!resolvePortraitNumUnfoldRect(
-                    hasOemRect,
-                    sTmpOemNumRect.left, sTmpOemNumRect.top, sTmpOemNumRect.right, sTmpOemNumRect.bottom,
-                    sTmpCountBarRect.left, sTmpCountBarRect.top, sTmpCountBarRect.right, sTmpCountBarRect.bottom,
-                    sTmpOemLtrb)) {
-                return false;
-            }
-            return isInNumStateUnfoldBand(
-                    rawX, rawY,
-                    screenW, screenH,
-                    affW,
-                    sTmpOemLtrb[0], sTmpOemLtrb[1], sTmpOemLtrb[2], sTmpOemLtrb[3]);
+        int affW = sTmpAffordance[0];
+        LockShadeLayout.copyNumStateTouchableRect(screenW, affW, true, sTmpCountBarRect);
+        if (!resolvePortraitNumUnfoldRect(
+                hasOemRect,
+                sTmpOemNumRect.left, sTmpOemNumRect.top, sTmpOemNumRect.right, sTmpOemNumRect.bottom,
+                sTmpCountBarRect.left, sTmpCountBarRect.top, sTmpCountBarRect.right, sTmpCountBarRect.bottom,
+                sTmpOemLtrb)) {
+            return false;
         }
-        if (!hasMirror) return false;
         return isInNumStateUnfoldBand(
                 rawX, rawY,
                 screenW, screenH,
                 affW,
-                sTmpCountBarRect.left,
-                sTmpCountBarRect.top,
-                sTmpCountBarRect.right,
-                sTmpCountBarRect.bottom);
+                sTmpOemLtrb[0], sTmpOemLtrb[1], sTmpOemLtrb[2], sTmpOemLtrb[3]);
     }
 
     /**
@@ -993,17 +999,9 @@ public final class LockShadeTouch {
             }
         }
 
-        int colLeft;
-        int colRight;
-        LockShadeLandscape.Metrics lm = LockShadeLandscape.isActive() ? LockShadeLandscape.currentMetrics() : null;
-        if (lm != null && lm.notifWidth() > 0) {
-            colLeft = lm.notifLeft;
-            colRight = lm.notifRight;
-        } else {
-            stack.getLocationOnScreen(loc);
-            colLeft = loc[0];
-            colRight = loc[0] + stack.getWidth();
-        }
+        stack.getLocationOnScreen(loc);
+        int colLeft = loc[0];
+        int colRight = loc[0] + stack.getWidth();
         int screenH = Main.sScreenH > 0 ? Main.sScreenH
                 : (stack.getRootView() != null ? stack.getRootView().getHeight() : 0);
         float bandPx = dpToPx(stack.getContext(), 170f);
@@ -1499,7 +1497,6 @@ public final class LockShadeTouch {
         sDismissAnchorY = 0f;
         sMovedBeyondSlop = false;
         sDownInDrawnRows = false;
-        sDownInClearAll = false;
         sDownInCountBar = false;
         sDownInNumUnfoldArea = false;
         sDownInNumStatePullZone = false;

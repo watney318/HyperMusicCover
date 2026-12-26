@@ -23,7 +23,9 @@ import com.os4.musiccover.material.HyperLightSoftGlassClient;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Coordinates HyperOS 3 notification container blur and per-row glass/blur materials while the
@@ -97,17 +99,45 @@ public final class LockShadeMaterial {
         }
     }
 
+    private static final class CachedSfgGlass {
+        final long sessionGen;
+        final long sfgRev;
+        final float[] params;
+
+        CachedSfgGlass(long sessionGen, long sfgRev, float[] params) {
+            this.sessionGen = sessionGen;
+            this.sfgRev = sfgRev;
+            this.params = params;
+        }
+    }
+
     public static final int VIEW_GLASS_ALLOW = 0;
     public static final int VIEW_GLASS_RECORD_HL_MODIFIED = 1;
     public static final int VIEW_GLASS_BLOCK_STALE_BYPASS = 2;
 
+    public static final int SFG_VIEW_GLASS_ALLOW = 0;
+    public static final int SFG_VIEW_GLASS_BLOCK_STALE = 1;
+    public static final int SFG_VIEW_GLASS_TUNE_DIRECT = 2;
+
     private static final ThreadLocal<Integer> sOwnMaterialDepth = new ThreadLocal<>();
     private static final ThreadLocal<PendingViewGlass> sPendingViewGlass = new ThreadLocal<>();
-    private static final WeakHashMap<View, String> DRESSED_ROWS = new WeakHashMap<>();
+    private static final WeakHashMap<View, Integer> DRESSED_ROWS = new WeakHashMap<>();
     private static final WeakHashMap<View, Long> LIVE_DRESSED_ROWS = new WeakHashMap<>();
     private static final WeakHashMap<View, CachedHlGlass> HL_LOCKSCREEN_GLASS = new WeakHashMap<>();
+    private static final WeakHashMap<View, CachedSfgGlass> SFG_LOCKSCREEN_GLASS = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> SFG_MANAGED_ROWS = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> PENDING_RESTORE_ROWS = new WeakHashMap<>();
     private static final WeakHashMap<View, String> LAST_EFFECT_NAMES = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> VIEW_IS_NC_CACHE = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> VIEW_IS_TARGET_CACHE = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Boolean> BP_IS_NC_CACHE = new WeakHashMap<>();
+    private static final ConcurrentHashMap<Integer, String> ID_NAME_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Integer> RES_ID_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, Object> LIVE_GLASS_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, Object> LIVE_BLENDS_CACHE = new ConcurrentHashMap<>();
+    private static final Object MISSING_RES_SENTINEL = new Object();
+    private static volatile Class<?> sInteractorStyleClass;
+    private static volatile Field sInteractorStyleField;
     private static final java.util.Map<String, String[]> KEYGUARD_EFFECT_MAP = buildKeyguardEffectMap();
 
     private static java.util.Map<String, String[]> buildKeyguardEffectMap() {
@@ -148,19 +178,36 @@ public final class LockShadeMaterial {
     private static WeakReference<Object> sMatInteractor;
     private static WeakReference<View> sBlurContainerView;
     private static WeakReference<View> sLastBlurAppliedView;
-    private static String sLastContainerBlurSig = "";
+    private static boolean sHasLastContainerBlurSig;
+    private static int sLastBlurEffRadius;
+    private static int sLastBlurEffSmall;
+    private static int sLastBlurEffBig;
+    private static boolean sLastBlurHasNotifUtil;
+    private static boolean sLastBlurUseSfg;
+    private static long sLastBlurSfgRev;
+    private static long sLastContainerBlurVerifiedMs;
+    private static final long CONTAINER_BLUR_VERIFY_TTL_MS = 250L;
     private static boolean sHasSavedContainerForceSDFT;
     private static boolean sSavedContainerForceSDFT;
+    private static boolean sContainerBlurDirty;
 
     private static volatile int sObservedViewBlurMode = 1;
     private static volatile int sInferredMaterialStyle = -1;
     private static volatile int sObservedContainerMaxRadius = -1;
+    private static volatile boolean sObservedContainerMaxFromNc;
     private static volatile int sObservedSmallBlurMax = -1;
     private static volatile int sObservedBigBlurMax = -1;
     private static volatile long sLastSyncMs;
+
+    private static Class<?> sBpFieldsClass;
+    private static Field sBpViewField;
+    private static Field sBpMaxRadiusField;
+    private static Field sBpSmallMaxField;
+    private static Field sBpBigMaxField;
     private static volatile int sDarkGlassCorrections;
     private static volatile int sHlGlassModCount;
     private static volatile int sHlBypassBlocks;
+    private static volatile int sSfgBypassBlocks;
     private static volatile int sLastFixCtxNight = -1;
     private static volatile String sLastRowEffect = "";
     private static volatile float sLastCompatGlass0 = Float.NaN;
@@ -174,6 +221,7 @@ public final class LockShadeMaterial {
     private static Method sMiGlassSetRadius;
     private static Method sMiGlassSetMatType;
     private static Method sMiBlurSetViewMode;
+    private static Method sMiBlurSetBgMode;
     private static Method sMiBlurSetBgRadius;
     private static Method sMiBlurSetBlends;
     private static Method sNotifUtilApplyContainerBlur;
@@ -196,6 +244,7 @@ public final class LockShadeMaterial {
     private static Method sGetMiBgBlurRadius;
     private static Method sSetMiGlass;
     private static Method sSetMiGlassBlurRadius;
+    private static Method sSetMiGlassSdfMaxSize;
     private static Method sSetMiViewMaterialType;
     private static Method sSetForceSDFT;
     private static Method sGetForceSDFT;
@@ -231,6 +280,7 @@ public final class LockShadeMaterial {
             Class<?> blurCls = LockShadeReflection.miuiSysui(cl, "util.MiBlurCompat");
             if (blurCls != null) {
                 sMiBlurSetViewMode = findStaticMethod(blurCls, "setMiViewBlurModeCompat", int.class, View.class);
+                sMiBlurSetBgMode = findStaticMethod(blurCls, "setMiBackgroundBlurModeCompat", int.class, View.class);
                 sMiBlurSetBgRadius = findStaticMethod(blurCls, "setMiBackgroundBlurRadiusCompat", int.class, View.class);
                 sMiBlurSetBlends = findStaticMethod(blurCls, "setMiBackgroundBlendColors", View.class, int[].class, float.class);
             }
@@ -265,6 +315,14 @@ public final class LockShadeMaterial {
                 }
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** Prewarms reflected View material methods and cached SystemUI resources on ACTION_DOWN. */
+    public static void prewarm(Context ctx) {
+        resolveViewMethods();
+        if (ctx != null) {
+            loadSystemResources(ctx);
         }
     }
 
@@ -473,9 +531,19 @@ public final class LockShadeMaterial {
 
     public static boolean isNotificationMaterialTarget(View v) {
         if (v == null) return false;
-        if (v.getClass().getName().contains("IslandNotificationBackgroundView")) return false;
-        if (isNotificationBackgroundView(v)) return true;
+        Boolean cached = VIEW_IS_TARGET_CACHE.get(v);
+        if (cached != null) return cached.booleanValue();
+        boolean result = computeIsNotificationMaterialTarget(v);
+        if (result || v.isAttachedToWindow()) {
+            VIEW_IS_TARGET_CACHE.put(v, Boolean.valueOf(result));
+        }
+        return result;
+    }
+
+    private static boolean computeIsNotificationMaterialTarget(View v) {
         String clsName = v.getClass().getName();
+        if (clsName.contains("IslandNotificationBackgroundView")) return false;
+        if (isNotificationBackgroundView(v)) return true;
         if (clsName.contains("GroupCollapseButton") || clsName.contains("NotificationBackground")) {
             return true;
         }
@@ -571,6 +639,44 @@ public final class LockShadeMaterial {
         return VIEW_GLASS_ALLOW;
     }
 
+    /**
+     * Pure classifier for {@code View.setMiGlass} calls during LockShade while SFG API mode is
+     * active. HyperLight's SoftGlassMaterialHook replay loops ({@code Lyo2.A}/{@code Lyo2.C}) do
+     * not check tag {@code 0x484C5347} on pre-tracked SystemUI notification views and replay
+     * unlocked-dark glass via their bypass flag; block any mismatching write once our SFG-tuned
+     * array is cached for the current session + revision, and direct-tune any first-time bypass.
+     */
+    public static int classifySfgViewSetMiGlass(
+            float[] inParams,
+            long currentSessionGen, long currentSfgRev,
+            long cachedSessionGen, long cachedSfgRev, float[] cachedSfgParams) {
+        if (inParams == null) {
+            return SFG_VIEW_GLASS_ALLOW;
+        }
+        if (cachedSfgParams != null
+                && cachedSessionGen == currentSessionGen
+                && cachedSfgRev == currentSfgRev) {
+            return java.util.Arrays.equals(inParams, cachedSfgParams)
+                    ? SFG_VIEW_GLASS_ALLOW
+                    : SFG_VIEW_GLASS_BLOCK_STALE;
+        }
+        return SFG_VIEW_GLASS_TUNE_DIRECT;
+    }
+
+    /**
+     * Pure base-parameter selector for SFG API mode: when HyperLight's unify mode is OFF,
+     * unlocked dark arrays (0.67/0.16) must be corrected back to bright keyguard params before
+     * SFG tuning so {@code Scene.LOCKSCREEN} without the +0.48 unify offset does not turn dark.
+     */
+    public static float[] selectSfgBaseGlassParams(
+            boolean unifyEnabled, int targetKind, float[] inParams, float[] liveKeyguardParams) {
+        if (!unifyEnabled
+                && shouldCorrectDarkGlassToKeyguard(false, targetKind, inParams, liveKeyguardParams)) {
+            return liveKeyguardParams;
+        }
+        return inParams;
+    }
+
     /** Pure policy check: preserve a row already live-dressed by a keyguard ViewEffect in this session. */
     public static boolean shouldPreserveLiveDressedRow(
             boolean isClear, String effectSimpleName, boolean alreadyLiveDressedThisSession) {
@@ -613,14 +719,18 @@ public final class LockShadeMaterial {
         }
         int kind = detectTargetKind(v);
         if (HyperLightSfgBridge.isApiMaterialActive()) {
+            HyperLightSoftGlassClient.Snapshot snap = HyperLightSfgBridge.snapshot();
+            float[] baseParams = resolveSfgBaseGlassParams(v, kind, inParams, snap.unifyEnabled);
             markSfgManagedRow(v);
             float[] tuned = HyperLightSfgBridge.tuneGlassParams(
-                    inParams,
+                    baseParams,
                     HyperLightSoftGlassClient.Scene.LOCKSCREEN,
                     HyperLightSoftGlassClient.Tint.NOTIFICATION,
                     0f,
                     isLightWallpaperFromInteractor(),
                     true);
+            SFG_LOCKSCREEN_GLASS.put(
+                    v, new CachedSfgGlass(LockShadeController.sessionGen(), snap.revision, tuned.clone()));
             args[floatIdx] = tuned;
             if (isBg && tuned != null && tuned.length >= 2) {
                 sLastCompatGlass0 = tuned[0];
@@ -649,6 +759,173 @@ public final class LockShadeMaterial {
         return false;
     }
 
+    private static float[] resolveSfgBaseGlassParams(
+            View v, int kind, float[] inParams, boolean unifyEnabled) {
+        if (unifyEnabled || !shouldCorrectDarkGlassToKeyguard(false, kind, inParams)) {
+            return inParams;
+        }
+        Context fixCtx = resolveStyleFixContext(v.getContext(), currentMaterialStyle());
+        float[] live = loadLiveGlassParams(fixCtx, kind, false);
+        if (live == null) {
+            loadSystemResources(v.getContext());
+            live = resolveGlassParams(kind, false);
+        }
+        float[] selected = selectSfgBaseGlassParams(false, kind, inParams, live);
+        if (selected != inParams) {
+            sDarkGlassCorrections++;
+        }
+        return selected;
+    }
+
+    /**
+     * Handles {@code View.setMiGlass} at {@code PRIORITY_HIGHEST} during active LockShade in SFG
+     * API mode: blocks stale unlocked-dark replays from HyperLight's pre-tracked view maps and
+     * tunes any direct {@code View.setMiGlass} calls that bypassed {@code MiGlassCompat}.
+     */
+    public static int onSfgViewSetMiGlassBefore(View v, Object[] args) {
+        if (!HyperLightSfgBridge.isApiMaterialActive()
+                || !LockShadeController.isActive()
+                || Main.realKeyguardLocked()
+                || isApplyingOwnMaterial()
+                || v == null
+                || args == null
+                || !isNotificationMaterialTarget(v)) {
+            return SFG_VIEW_GLASS_ALLOW;
+        }
+        int floatIdx = -1;
+        for (int i = 0; i < args.length; i++) {
+            if (args[i] instanceof float[]) {
+                floatIdx = i;
+                break;
+            }
+        }
+        if (floatIdx < 0) {
+            SFG_LOCKSCREEN_GLASS.remove(v);
+            return SFG_VIEW_GLASS_ALLOW;
+        }
+        float[] inParams = (float[]) args[floatIdx];
+        HyperLightSoftGlassClient.Snapshot snap = HyperLightSfgBridge.snapshot();
+        long gen = LockShadeController.sessionGen();
+        CachedSfgGlass cached = SFG_LOCKSCREEN_GLASS.get(v);
+        int action = classifySfgViewSetMiGlass(
+                inParams,
+                gen,
+                snap.revision,
+                cached != null ? cached.sessionGen : -1L,
+                cached != null ? cached.sfgRev : Long.MIN_VALUE,
+                cached != null ? cached.params : null);
+        if (action == SFG_VIEW_GLASS_BLOCK_STALE) {
+            sSfgBypassBlocks++;
+            return SFG_VIEW_GLASS_BLOCK_STALE;
+        }
+        if (action == SFG_VIEW_GLASS_TUNE_DIRECT) {
+            int kind = detectTargetKind(v);
+            float[] baseParams = resolveSfgBaseGlassParams(v, kind, inParams, snap.unifyEnabled);
+            markSfgManagedRow(v);
+            float[] tuned = HyperLightSfgBridge.tuneGlassParams(
+                    baseParams,
+                    HyperLightSoftGlassClient.Scene.LOCKSCREEN,
+                    HyperLightSoftGlassClient.Tint.NOTIFICATION,
+                    0f,
+                    isLightWallpaperFromInteractor(),
+                    true);
+            SFG_LOCKSCREEN_GLASS.put(v, new CachedSfgGlass(gen, snap.revision, tuned.clone()));
+            args[floatIdx] = tuned;
+            return SFG_VIEW_GLASS_TUNE_DIRECT;
+        }
+        return SFG_VIEW_GLASS_ALLOW;
+    }
+
+    /**
+     * Post-hook guard at {@code PRIORITY_LOWEST} for SFG API mode: blocks any unexpected mutation
+     * between HIGHEST and LOWEST and records final {@code viewG}/{@code viewG34} telemetry.
+     */
+    public static boolean shouldBlockPostSfgViewSetMiGlass(View v, List<Object> args) {
+        if (!HyperLightSfgBridge.isApiMaterialActive()
+                || !LockShadeController.isActive()
+                || Main.realKeyguardLocked()
+                || v == null
+                || !isNotificationMaterialTarget(v)) {
+            return false;
+        }
+        float[] outParams = null;
+        if (args != null) {
+            for (int i = 0, n = args.size(); i < n; i++) {
+                Object a = args.get(i);
+                if (a instanceof float[]) {
+                    outParams = (float[]) a;
+                    break;
+                }
+            }
+        }
+        if (outParams == null) {
+            SFG_LOCKSCREEN_GLASS.remove(v);
+            return false;
+        }
+        if (!isApplyingOwnMaterial()) {
+            HyperLightSoftGlassClient.Snapshot snap = HyperLightSfgBridge.snapshot();
+            long gen = LockShadeController.sessionGen();
+            CachedSfgGlass cached = SFG_LOCKSCREEN_GLASS.get(v);
+            if (cached != null
+                    && cached.sessionGen == gen
+                    && cached.sfgRev == snap.revision
+                    && !java.util.Arrays.equals(outParams, cached.params)) {
+                sSfgBypassBlocks++;
+                return true;
+            }
+        }
+        recordViewGlassTelemetry(v, outParams);
+        return false;
+    }
+
+    /**
+     * Intercepts {@code NotificationUtil.applyElementViewBlend} during LockShade in SFG API mode
+     * so live {@code ViewEffect.apply} passes still receive SFG notification tinting on blend
+     * layers after {@code 0x484C5347} isolation causes HyperLight's tint hook to skip the row.
+     */
+    public static boolean onApplyElementViewBlendBefore(Object[] args) {
+        if (!HyperLightSfgBridge.isApiMaterialActive()
+                || !LockShadeController.isActive()
+                || Main.realKeyguardLocked()
+                || isApplyingOwnMaterial()
+                || args == null
+                || args.length < 4
+                || !(args[1] instanceof View)) {
+            return false;
+        }
+        View v = (View) args[1];
+        if (!isNotificationMaterialTarget(v)) {
+            return false;
+        }
+        markSfgManagedRow(v);
+        HyperLightSoftGlassClient.Snapshot snap = HyperLightSfgBridge.snapshot();
+        if (!snap.notificationTint.active) {
+            return false;
+        }
+        if (args.length >= 7 && args[3] instanceof Integer && args[5] instanceof Integer) {
+            int raw1 = (Integer) args[3];
+            int raw2 = (Integer) args[5];
+            int t1 = HyperLightSfgBridge.tuneBlendColor(raw1, HyperLightSoftGlassClient.Tint.NOTIFICATION);
+            int t2 = HyperLightSfgBridge.tuneBlendColor(raw2, HyperLightSoftGlassClient.Tint.NOTIFICATION);
+            if (t1 != raw1 || t2 != raw2) {
+                args[3] = t1;
+                args[5] = t2;
+                return true;
+            }
+            return false;
+        }
+        if (args[3] instanceof int[]) {
+            int[] raw = (int[]) args[3];
+            int[] tuned = HyperLightSfgBridge.tuneInterleavedBlends(
+                    raw, HyperLightSoftGlassClient.Tint.NOTIFICATION);
+            if (tuned != raw) {
+                args[3] = tuned;
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void beginViewSetMiGlass(View v, float[] inParams) {
         sPendingViewGlass.set(new PendingViewGlass(v, inParams, sPendingViewGlass.get()));
     }
@@ -660,6 +937,27 @@ public final class LockShadeMaterial {
         } else {
             sPendingViewGlass.set(cur.prev);
         }
+    }
+
+    public static boolean shouldBlockPostHyperLightViewSetMiGlass(View v, List<Object> args) {
+        if (!HyperLightSfgBridge.isLegacyCompatActive()
+                || !LockShadeController.isActive()
+                || Main.realKeyguardLocked()
+                || v == null
+                || !isNotificationMaterialTarget(v)) {
+            return false;
+        }
+        float[] outParams = null;
+        if (args != null) {
+            for (int i = 0, n = args.size(); i < n; i++) {
+                Object arg = args.get(i);
+                if (arg instanceof float[]) {
+                    outParams = (float[]) arg;
+                    break;
+                }
+            }
+        }
+        return shouldBlockPostHyperLightViewSetMiGlassParams(v, outParams);
     }
 
     public static boolean shouldBlockPostHyperLightViewSetMiGlass(View v, Object[] args) {
@@ -679,6 +977,10 @@ public final class LockShadeMaterial {
                 }
             }
         }
+        return shouldBlockPostHyperLightViewSetMiGlassParams(v, outParams);
+    }
+
+    private static boolean shouldBlockPostHyperLightViewSetMiGlassParams(View v, float[] outParams) {
         if (outParams == null) {
             HL_LOCKSCREEN_GLASS.remove(v);
             return false;
@@ -722,6 +1024,9 @@ public final class LockShadeMaterial {
         DRESSED_ROWS.clear();
         LIVE_DRESSED_ROWS.clear();
         HL_LOCKSCREEN_GLASS.clear();
+        SFG_LOCKSCREEN_GLASS.clear();
+        LIVE_GLASS_CACHE.clear();
+        LIVE_BLENDS_CACHE.clear();
         sLastSyncMs = 0L;
         if (!LockShadeController.isActive()) return;
         syncAll(LockShadeController.currentNotificationContainer(),
@@ -740,7 +1045,11 @@ public final class LockShadeMaterial {
         DRESSED_ROWS.clear();
         LIVE_DRESSED_ROWS.clear();
         HL_LOCKSCREEN_GLASS.clear();
-        sLastContainerBlurSig = "";
+        SFG_LOCKSCREEN_GLASS.clear();
+        LIVE_GLASS_CACHE.clear();
+        LIVE_BLENDS_CACHE.clear();
+        sHasLastContainerBlurSig = false;
+        sLastContainerBlurVerifiedMs = 0L;
         sLastSyncMs = 0L;
         if (!LockShadeController.isActive()) return;
         syncAll(LockShadeController.currentNotificationContainer(),
@@ -773,6 +1082,35 @@ public final class LockShadeMaterial {
         }
     }
 
+    /** Pure policy check: clear pending exit-restore entry once SystemUI natively rebinds an unlocked effect. */
+    public static boolean shouldClearPendingRestoreOnNativeEffect(
+            boolean shadeActive, boolean applyingOwnMaterial, boolean isClear, String effectSimpleName) {
+        return !shadeActive
+                && !applyingOwnMaterial
+                && !isClear
+                && effectSimpleName != null
+                && !effectSimpleName.contains("OnKeyguard");
+    }
+
+    /** Pure policy check: unlocked shade restore uses normal non-heads-up fix context (false). */
+    public static boolean shouldUseKeyguardFixContextMode(boolean forKeyguard) {
+        return forKeyguard;
+    }
+
+    /** Pure policy check: whether native unlocked shade entry needs an immediate material/blur flush. */
+    public static boolean shouldFlushNativeUnlockedShade(
+            boolean shadeActive,
+            boolean realKeyguardLocked,
+            boolean containerBlurDirty,
+            int dressedCount,
+            int pendingRestoreCount,
+            int sfgManagedCount) {
+        return !shadeActive
+                && !realKeyguardLocked
+                && (containerBlurDirty
+                        || shouldScheduleRowRestore(dressedCount, pendingRestoreCount, sfgManagedCount));
+    }
+
     public static void onViewEffectMutated(View target, String effectSimpleName, boolean isClear) {
         if (effectSimpleName != null && !isClear) {
             sLastRowEffect = effectSimpleName;
@@ -792,6 +1130,17 @@ public final class LockShadeMaterial {
             if (matTarget != null) {
                 LAST_EFFECT_NAMES.put(matTarget, effectSimpleName);
             }
+        }
+        if (shouldClearPendingRestoreOnNativeEffect(
+                LockShadeController.isActive(), isApplyingOwnMaterial(), isClear, effectSimpleName)) {
+            if (matTarget != null) {
+                DRESSED_ROWS.remove(matTarget);
+                PENDING_RESTORE_ROWS.remove(matTarget);
+                LIVE_DRESSED_ROWS.remove(matTarget);
+                HL_LOCKSCREEN_GLASS.remove(matTarget);
+                SFG_LOCKSCREEN_GLASS.remove(matTarget);
+            }
+            return;
         }
         if (!LockShadeController.isActive() || isApplyingOwnMaterial() || target == null) {
             return;
@@ -828,18 +1177,98 @@ public final class LockShadeMaterial {
         }
     }
 
+    private static void ensureBlurProviderFields(Object bp) {
+        Class<?> cls = bp.getClass();
+        if (sBpFieldsClass == cls) return;
+        sBpFieldsClass = cls;
+        sBpViewField = LockShadeReflection.findField(cls, "view");
+        sBpMaxRadiusField = LockShadeReflection.findField(cls, "maxRadius");
+        sBpSmallMaxField = LockShadeReflection.findField(cls, "maxGlassSmallBlurRadius");
+        sBpBigMaxField = LockShadeReflection.findField(cls, "maxGlassBigBlurRadius");
+    }
+
+    /** Fast cached field read for {@code BlurProvider.view} on 120Hz horizontal switch callbacks. */
+    public static View getBlurProviderView(Object bp) {
+        if (bp == null) return null;
+        ensureBlurProviderFields(bp);
+        Object viewObj = null;
+        Field vf = sBpViewField;
+        if (vf != null && vf.getDeclaringClass().isInstance(bp)) {
+            try {
+                viewObj = vf.get(bp);
+            } catch (Throwable ignored) {
+            }
+        } else {
+            viewObj = LockShadeReflection.getObj(bp, "view");
+        }
+        return viewObj instanceof View ? (View) viewObj : null;
+    }
+
+    /** Cached check for whether a resolved {@code BlurProvider} view is {@code notificationContainer}. */
+    public static boolean isNotificationContainerView(View v) {
+        return isNotificationContainer(v);
+    }
+
+    /**
+     * Pure policy check: skip re-reflecting {@code BlurProvider} max-radius fields on every 120Hz
+     * {@code setBlurRatio} call once valid container/glass radii have been observed, unless
+     * {@code updateMaxRadius} explicitly fired or an NC provider hasn't overridden a fallback yet.
+     */
+    public static boolean shouldSampleBlurProviderRadii(
+            String methodName,
+            boolean isNotifContainerView,
+            int observedContainerMax,
+            boolean observedFromNc,
+            int observedSmallMax,
+            int observedBigMax) {
+        if ("updateMaxRadius".equals(methodName)) return true;
+        if (observedContainerMax <= 0 || observedSmallMax <= 0 || observedBigMax <= 0) return true;
+        return isNotifContainerView && !observedFromNc;
+    }
+
+    private static Integer readBpIntField(Object bp, Field f, String fallbackName) {
+        if (f != null && f.getDeclaringClass().isInstance(bp)) {
+            try {
+                return Integer.valueOf(f.getInt(bp));
+            } catch (Throwable ignored) {
+                try {
+                    Object o = f.get(bp);
+                    if (o instanceof Number) return Integer.valueOf(((Number) o).intValue());
+                } catch (Throwable ignored2) {
+                }
+            }
+        }
+        return LockShadeReflection.getInt(bp, fallbackName);
+    }
+
     /** Records BlurProvider max radii even before LockShade opens (e.g. on the real lockscreen). */
     public static void recordBlurProviderRadii(Object bp) {
         if (bp == null) return;
-        Object viewObj = LockShadeReflection.getObj(bp, "view");
-        boolean isNcView = viewObj instanceof View && isNotificationContainer((View) viewObj);
-        Integer maxRad = LockShadeReflection.getInt(bp, "maxRadius");
+        View v = getBlurProviderView(bp);
+        recordBlurProviderRadii(bp, v != null && isNotificationContainer(v), "updateMaxRadius");
+    }
+
+    /** Single-pass BlurProvider radii sampler avoiding redundant {@code bp.view} lookups. */
+    public static void recordBlurProviderRadii(Object bp, boolean isNcView, String methodName) {
+        if (bp == null) return;
+        if (!shouldSampleBlurProviderRadii(
+                methodName,
+                isNcView,
+                sObservedContainerMaxRadius,
+                sObservedContainerMaxFromNc,
+                sObservedSmallBlurMax,
+                sObservedBigBlurMax)) {
+            return;
+        }
+        ensureBlurProviderFields(bp);
+        Integer maxRad = readBpIntField(bp, sBpMaxRadiusField, "maxRadius");
         if (maxRad != null
                 && shouldAcceptBlurProviderContainerRadius(isNcView, maxRad, sObservedContainerMaxRadius)) {
             sObservedContainerMaxRadius = maxRad;
+            if (isNcView) sObservedContainerMaxFromNc = true;
         }
-        Integer sMax = LockShadeReflection.getInt(bp, "maxGlassSmallBlurRadius");
-        Integer bMax = LockShadeReflection.getInt(bp, "maxGlassBigBlurRadius");
+        Integer sMax = readBpIntField(bp, sBpSmallMaxField, "maxGlassSmallBlurRadius");
+        Integer bMax = readBpIntField(bp, sBpBigMaxField, "maxGlassBigBlurRadius");
         if (sMax != null && bMax != null && shouldAcceptBlurProviderGlassRadii(sMax, bMax)) {
             sObservedSmallBlurMax = sMax;
             sObservedBigBlurMax = bMax;
@@ -848,8 +1277,24 @@ public final class LockShadeMaterial {
 
     public static boolean isBlurProviderForNotificationContainer(Object bp) {
         if (bp == null) return false;
-        Object viewObj = LockShadeReflection.getObj(bp, "view");
-        return viewObj instanceof View && isNotificationContainer((View) viewObj);
+        Boolean cached = BP_IS_NC_CACHE.get(bp);
+        if (cached != null) return cached.booleanValue();
+        View v = getBlurProviderView(bp);
+        if (v == null) return false;
+        boolean isNc = isNotificationContainer(v);
+        BP_IS_NC_CACHE.put(bp, Boolean.valueOf(isNc));
+        return isNc;
+    }
+
+    /** Fast check for whether {@code BlurProvider} radii still need to be sampled on this tick. */
+    public static boolean needsBlurProviderRadiiSample(boolean isNcView, String methodName) {
+        return shouldSampleBlurProviderRadii(
+                methodName,
+                isNcView,
+                sObservedContainerMaxRadius,
+                sObservedContainerMaxFromNc,
+                sObservedSmallBlurMax,
+                sObservedBigBlurMax);
     }
 
     /** Pure policy check: whether a BlurProvider mutation would zero out notificationContainer blur. */
@@ -884,21 +1329,24 @@ public final class LockShadeMaterial {
         if (bp == null || isApplyingOwnMaterial() || !LockShadeController.isActive()) {
             return;
         }
-        recordBlurProviderRadii(bp);
-
-        Object viewObj = LockShadeReflection.getObj(bp, "view");
-        if (!(viewObj instanceof View)) return;
-        View v = (View) viewObj;
-        if (isNotificationContainer(v)) {
-            applyNotificationContainerBlur(v, false);
+        View v = getBlurProviderView(bp);
+        if (v == null) return;
+        boolean isNc = isNotificationContainer(v);
+        recordBlurProviderRadii(bp, isNc, null);
+        if (isNc) {
+            applyNotificationContainerBlur(v, false, true);
         }
     }
 
     public static void applyNotificationContainerBlur(View nc) {
-        applyNotificationContainerBlur(nc, false);
+        applyNotificationContainerBlur(nc, false, true);
     }
 
     public static void applyNotificationContainerBlur(View nc, boolean force) {
+        applyNotificationContainerBlur(nc, force, true);
+    }
+
+    public static void applyNotificationContainerBlur(View nc, boolean force, boolean verifyLive) {
         if (nc == null || !nc.isAttachedToWindow()) return;
         sBlurContainerView = new WeakReference<>(nc);
         resolveViewMethods();
@@ -921,20 +1369,44 @@ public final class LockShadeMaterial {
         boolean useSfg = HyperLightSfgBridge.isApiMaterialActive();
         long sfgRev = useSfg ? HyperLightSfgBridge.snapshot().revision : -1L;
         int effRadius = useSfg ? HyperLightSfgBridge.tuneBackgroundBlurRadius(rawRadius) : rawRadius;
-        int[] effGlass = useSfg
-                ? HyperLightSfgBridge.tuneGlassBlurRadius(smallMax, bigMax)
-                : new int[]{smallMax, bigMax};
-        String sig = effRadius + ":" + effGlass[0] + ":" + effGlass[1] + ":" + (sNotifUtilApplyContainerBlur != null)
-                + ":" + useSfg + ":" + sfgRev;
-        if (!force
+        int effSmall = smallMax;
+        int effBig = bigMax;
+        if (useSfg) {
+            int[] tuned = HyperLightSfgBridge.tuneGlassBlurRadius(smallMax, bigMax);
+            effSmall = tuned[0];
+            effBig = tuned[1];
+        }
+        boolean hasNotifUtil = sNotifUtilApplyContainerBlur != null;
+        boolean sigMatches = sHasLastContainerBlurSig
                 && sLastBlurAppliedView != null
                 && sLastBlurAppliedView.get() == nc
-                && sig.equals(sLastContainerBlurSig)
-                && isViewContainerBlurLive(nc)) {
-            return;
+                && sLastBlurEffRadius == effRadius
+                && sLastBlurEffSmall == effSmall
+                && sLastBlurEffBig == effBig
+                && sLastBlurHasNotifUtil == hasNotifUtil
+                && sLastBlurUseSfg == useSfg
+                && sLastBlurSfgRev == sfgRev;
+        if (!force && sigMatches) {
+            long now = SystemClock.uptimeMillis();
+            if (!verifyLive
+                    && sLastContainerBlurVerifiedMs != 0L
+                    && (now - sLastContainerBlurVerifiedMs) < CONTAINER_BLUR_VERIFY_TTL_MS) {
+                return;
+            }
+            if (isViewContainerBlurLive(nc)) {
+                sLastContainerBlurVerifiedMs = now;
+                return;
+            }
         }
         sLastBlurAppliedView = new WeakReference<>(nc);
-        sLastContainerBlurSig = sig;
+        sHasLastContainerBlurSig = true;
+        sLastBlurEffRadius = effRadius;
+        sLastBlurEffSmall = effSmall;
+        sLastBlurEffBig = effBig;
+        sLastBlurHasNotifUtil = hasNotifUtil;
+        sLastBlurUseSfg = useSfg;
+        sLastBlurSfgRev = sfgRev;
+        sLastContainerBlurVerifiedMs = SystemClock.uptimeMillis();
 
         if (!sHasSavedContainerForceSDFT && sGetForceSDFT != null) {
             try {
@@ -947,6 +1419,7 @@ public final class LockShadeMaterial {
             }
         }
 
+        sContainerBlurDirty = true;
         enterOwnMaterial();
         try {
             if (useSfg) {
@@ -955,14 +1428,16 @@ public final class LockShadeMaterial {
                 HyperLightSfgBridge.clearManaged(nc);
             }
             if (!invokeStatic(sNotifUtilApplyContainerBlur, ctx, nc, effRadius, 0, Boolean.FALSE)) {
-                invoke(sSetMiBgBlurMode, nc, 1);
+                if (!invokeStatic(sMiBlurSetBgMode, 1, nc)) {
+                    invoke(sSetMiBgBlurMode, nc, 1);
+                }
                 if (!invokeStatic(sMiBlurSetBgRadius, effRadius, nc)) {
                     invoke(sSetMiBgBlurRadius, nc, effRadius);
                 }
             }
             invoke(sSetPassWindowBlur, nc, Boolean.TRUE);
             invoke(sDisableContainBelow, nc, Boolean.FALSE);
-            applyGlassBlurRadius(nc, effGlass[0], effGlass[1]);
+            applyGlassBlurRadius(nc, effSmall, effBig);
             invokeStatic(sMiuiBlurSetWinType, nc);
             invoke(sSetForceSDFT, nc, Boolean.TRUE);
         } finally {
@@ -998,7 +1473,9 @@ public final class LockShadeMaterial {
         View target = nc != null ? nc : (sBlurContainerView != null ? sBlurContainerView.get() : null);
         sBlurContainerView = null;
         sLastBlurAppliedView = null;
-        sLastContainerBlurSig = "";
+        sHasLastContainerBlurSig = false;
+        sLastContainerBlurVerifiedMs = 0L;
+        sContainerBlurDirty = false;
         boolean hadSdft = sHasSavedContainerForceSDFT;
         boolean savedSdft = sSavedContainerForceSDFT;
         sHasSavedContainerForceSDFT = false;
@@ -1012,10 +1489,14 @@ public final class LockShadeMaterial {
                 invoke(sSetForceSDFT, target, Boolean.valueOf(savedSdft));
             }
             invoke(sDisableContainBelow, target, Boolean.FALSE);
+            applyGlassBlurRadius(target, 0, 0);
             if (!invokeStatic(sMiBlurSetBgRadius, 0, target)) {
                 invoke(sSetMiBgBlurRadius, target, 0);
             }
             invoke(sSetPassWindowBlur, target, Boolean.FALSE);
+            if (!invokeStatic(sMiBlurSetBgMode, 0, target)) {
+                invoke(sSetMiBgBlurMode, target, 0);
+            }
         } finally {
             exitOwnMaterial();
         }
@@ -1034,15 +1515,107 @@ public final class LockShadeMaterial {
         walkAndApplyRows((ViewGroup) nssl, force, 0);
     }
 
+    /** Pure policy check: schedule unlocked restore whenever any row was dressed or SFG-isolated. */
+    public static boolean shouldScheduleRowRestore(
+            int dressedCount, int pendingRestoreCount, int sfgManagedCount) {
+        return dressedCount > 0 || pendingRestoreCount > 0 || sfgManagedCount > 0;
+    }
+
+    /**
+     * Immediately releases {@code 0x484C5347} external-managed isolation on all touched SystemUI
+     * notification rows and container before host teardown runs, so HyperLight resumes native
+     * ownership on real lockscreen or unlocked shade without a 32ms blind window or tag leak.
+     */
+    public static void releaseSfgIsolationOnExit() {
+        if (!SFG_MANAGED_ROWS.isEmpty()) {
+            for (View v : SFG_MANAGED_ROWS.keySet().toArray(new View[0])) {
+                if (v != null) {
+                    PENDING_RESTORE_ROWS.put(v, Boolean.TRUE);
+                    HyperLightSfgBridge.clearManaged(v);
+                }
+            }
+            SFG_MANAGED_ROWS.clear();
+        }
+        if (!DRESSED_ROWS.isEmpty()) {
+            for (View v : DRESSED_ROWS.keySet().toArray(new View[0])) {
+                if (v != null) {
+                    HyperLightSfgBridge.clearManaged(v);
+                }
+            }
+        }
+        if (!LIVE_DRESSED_ROWS.isEmpty()) {
+            for (View v : LIVE_DRESSED_ROWS.keySet().toArray(new View[0])) {
+                if (v != null) {
+                    PENDING_RESTORE_ROWS.put(v, Boolean.TRUE);
+                    HyperLightSfgBridge.clearManaged(v);
+                }
+            }
+        }
+        View nc = sBlurContainerView != null ? sBlurContainerView.get() : null;
+        if (nc != null) {
+            HyperLightSfgBridge.clearManaged(nc);
+        }
+        SFG_LOCKSCREEN_GLASS.clear();
+    }
+
+    /**
+     * Safety flush right before SystemUI expands the native unlocked Notification Center (e.g.
+     * swiping left from Control Center while {@code topRightCcPull} is enabled). Ensures no
+     * stale container blur mode or pending LockShade row material/isolation tag survives into
+     * the native shade.
+     */
+    public static void onNativeUnlockedShadeShow(View notifContainer, View nssl) {
+        if (!shouldFlushNativeUnlockedShade(
+                LockShadeController.isActive(),
+                Main.realKeyguardLocked(),
+                sContainerBlurDirty,
+                DRESSED_ROWS.size(),
+                PENDING_RESTORE_ROWS.size(),
+                SFG_MANAGED_ROWS.size())) {
+            return;
+        }
+        if (sContainerBlurDirty) {
+            restoreNotificationContainerBlur(notifContainer);
+        }
+        if (shouldScheduleRowRestore(
+                DRESSED_ROWS.size(), PENDING_RESTORE_ROWS.size(), SFG_MANAGED_ROWS.size())) {
+            restoreDressedRowsNow();
+        }
+        if (nssl instanceof ViewGroup) {
+            clearStrayExternalManagedTags((ViewGroup) nssl, 0);
+        }
+    }
+
+    private static void clearStrayExternalManagedTags(ViewGroup vg, int depth) {
+        if (vg == null || depth > 8) return;
+        int n = vg.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View child = vg.getChildAt(i);
+            if (child == null) continue;
+            if (HyperLightSoftGlassClient.isExternalManaged(child)
+                    && isNotificationMaterialTarget(child)) {
+                HyperLightSfgBridge.clearManaged(child);
+            }
+            if (child instanceof ViewGroup) {
+                clearStrayExternalManagedTags((ViewGroup) child, depth + 1);
+            }
+        }
+    }
+
     public static void clearDressedRows() {
-        clearAllSfgManagedRows();
+        releaseSfgIsolationOnExit();
         DRESSED_ROWS.clear();
         LIVE_DRESSED_ROWS.clear();
         HL_LOCKSCREEN_GLASS.clear();
+        SFG_LOCKSCREEN_GLASS.clear();
+        PENDING_RESTORE_ROWS.clear();
     }
 
     public static void scheduleRestoreRowMaterials(long expectedSessionGen) {
-        if (DRESSED_ROWS.isEmpty()) return;
+        if (!shouldScheduleRowRestore(
+                DRESSED_ROWS.size(), PENDING_RESTORE_ROWS.size(), SFG_MANAGED_ROWS.size())) {
+            return;
+        }
         Gen.postDelayed(() -> {
             if (!Gen.live()
                     || LockShadeController.sessionGen() != expectedSessionGen
@@ -1050,7 +1623,7 @@ public final class LockShadeMaterial {
                 return;
             }
             if (Main.realKeyguardLocked() || !Main.sScreenOn) {
-                DRESSED_ROWS.clear();
+                clearDressedRows();
                 return;
             }
             restoreDressedRowsNow();
@@ -1066,16 +1639,36 @@ public final class LockShadeMaterial {
         DRESSED_ROWS.clear();
         LIVE_DRESSED_ROWS.clear();
         HL_LOCKSCREEN_GLASS.clear();
+        SFG_LOCKSCREEN_GLASS.clear();
+        PENDING_RESTORE_ROWS.clear();
+        VIEW_IS_NC_CACHE.clear();
+        VIEW_IS_TARGET_CACHE.clear();
+        BP_IS_NC_CACHE.clear();
+        ID_NAME_CACHE.clear();
+        RES_ID_CACHE.clear();
+        LIVE_GLASS_CACHE.clear();
+        LIVE_BLENDS_CACHE.clear();
+        sInteractorStyleClass = null;
+        sInteractorStyleField = null;
         sMatInteractor = null;
         sBlurContainerView = null;
         sLastBlurAppliedView = null;
-        sLastContainerBlurSig = "";
+        sHasLastContainerBlurSig = false;
+        sLastContainerBlurVerifiedMs = 0L;
+        sObservedContainerMaxFromNc = false;
+        sBpFieldsClass = null;
+        sBpViewField = null;
+        sBpMaxRadiusField = null;
+        sBpSmallMaxField = null;
+        sBpBigMaxField = null;
         sHasSavedContainerForceSDFT = false;
         sSavedContainerForceSDFT = false;
+        sContainerBlurDirty = false;
         sLastSyncMs = 0L;
         sDarkGlassCorrections = 0;
         sHlGlassModCount = 0;
         sHlBypassBlocks = 0;
+        sSfgBypassBlocks = 0;
         sLastFixCtxNight = -1;
         sLastRowEffect = "";
         sLastCompatGlass0 = Float.NaN;
@@ -1117,6 +1710,23 @@ public final class LockShadeMaterial {
         }
     }
 
+    /** Packs row material configuration into a collision-free integer signature (zero String allocs). */
+    public static int packRowMaterialSig(int style, int viewMode, int fixUiMode, int kind, int flags) {
+        return ((style & 0xF) << 24)
+                | ((viewMode & 0xF) << 20)
+                | ((fixUiMode & 0xFF) << 12)
+                | ((kind & 0xF) << 8)
+                | (flags & 0xFF);
+    }
+
+    static int packLiveGlassCacheKey(int uiMode, int kind, boolean unlocked) {
+        return ((uiMode & 0xFF) << 8) | ((kind & 0xF) << 1) | (unlocked ? 1 : 0);
+    }
+
+    static int packLiveBlendsCacheKey(int uiMode, int kind, int style, boolean unlocked) {
+        return ((uiMode & 0xFF) << 12) | ((style & 0xF) << 8) | ((kind & 0xF) << 1) | (unlocked ? 1 : 0);
+    }
+
     public static void applyRowMaterial(View bg, boolean force) {
         if (bg == null || !bg.isAttachedToWindow() || bg.getWidth() <= 0 || bg.getHeight() <= 0) {
             return;
@@ -1131,8 +1741,13 @@ public final class LockShadeMaterial {
         int fixUiMode = fixCtx != null
                 ? (fixCtx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 : sResourceUiMode;
-        String sig = style + ":" + viewMode + ":" + fixUiMode + ":" + kind + ":0";
-        if (!force && sig.equals(DRESSED_ROWS.get(bg))) {
+        boolean useSfg = LockShadeController.isActive() && HyperLightSfgBridge.isApiMaterialActive();
+        int flags = (useSfg ? 1 : 0)
+                | (isLightWallpaperFromInteractor() ? 2 : 0)
+                | (useSfg ? (((int) (HyperLightSfgBridge.snapshot().revision & 0x3FL)) << 2) : 0);
+        int sig = packRowMaterialSig(style, viewMode, fixUiMode, kind, flags);
+        Integer prevSig = DRESSED_ROWS.get(bg);
+        if (!force && prevSig != null && prevSig.intValue() == sig) {
             return;
         }
         DRESSED_ROWS.put(bg, sig);
@@ -1147,19 +1762,29 @@ public final class LockShadeMaterial {
 
     private static void restoreDressedRowsNow() {
         clearAllSfgManagedRows();
-        if (DRESSED_ROWS.isEmpty()) return;
-        View[] rows = DRESSED_ROWS.keySet().toArray(new View[0]);
-        DRESSED_ROWS.clear();
+        java.util.LinkedHashSet<View> toRestore = new java.util.LinkedHashSet<>();
+        if (!DRESSED_ROWS.isEmpty()) {
+            toRestore.addAll(DRESSED_ROWS.keySet());
+            DRESSED_ROWS.clear();
+        }
+        if (!PENDING_RESTORE_ROWS.isEmpty()) {
+            toRestore.addAll(PENDING_RESTORE_ROWS.keySet());
+            PENDING_RESTORE_ROWS.clear();
+        }
+        LIVE_DRESSED_ROWS.clear();
+        SFG_LOCKSCREEN_GLASS.clear();
+        if (toRestore.isEmpty()) return;
         resolveViewMethods();
         int style = currentMaterialStyle();
         int viewMode = 1;
         boolean unlocked = !Main.realKeyguardLocked();
         enterOwnMaterial();
         try {
-            for (View bg : rows) {
+            for (View bg : toRestore) {
                 if (bg == null || !bg.isAttachedToWindow()) continue;
+                HyperLightSfgBridge.clearManaged(bg);
                 loadSystemResources(bg.getContext());
-                Context fixCtx = resolveStyleFixContext(bg.getContext(), style);
+                Context fixCtx = resolveStyleFixContext(bg.getContext(), style, !unlocked);
                 applyTargetMaterialLocked(bg, detectTargetKind(bg), style, viewMode, unlocked, fixCtx);
             }
         } finally {
@@ -1172,7 +1797,7 @@ public final class LockShadeMaterial {
         if (unlocked && kind == KIND_FOCUS_CUSTOM_BG) {
             return;
         }
-        Context effCtx = fixCtx != null ? fixCtx : resolveStyleFixContext(bg.getContext(), style);
+        Context effCtx = fixCtx != null ? fixCtx : resolveStyleFixContext(bg.getContext(), style, !unlocked);
         if (style == STYLE_GLASS) {
             int[] liveBlends = loadLiveBlends(effCtx, kind, style, unlocked);
             if (liveBlends == null) liveBlends = resolveBlends(kind, style, unlocked);
@@ -1182,6 +1807,7 @@ public final class LockShadeMaterial {
             boolean useSfg = !unlocked && LockShadeController.isActive()
                     && HyperLightSfgBridge.isApiMaterialActive();
             if (useSfg) {
+                HyperLightSoftGlassClient.Snapshot snap = HyperLightSfgBridge.snapshot();
                 markSfgManagedRow(bg);
                 liveBlends = HyperLightSfgBridge.tuneInterleavedBlends(
                         liveBlends, HyperLightSoftGlassClient.Tint.NOTIFICATION);
@@ -1192,8 +1818,11 @@ public final class LockShadeMaterial {
                         0f,
                         isLightWallpaperFromInteractor(),
                         true);
+                SFG_LOCKSCREEN_GLASS.put(
+                        bg, new CachedSfgGlass(LockShadeController.sessionGen(), snap.revision, liveGlass.clone()));
             } else {
                 clearSfgManagedRow(bg);
+                SFG_LOCKSCREEN_GLASS.remove(bg);
             }
 
             applyMaterialType(bg, 0, 0);
@@ -1202,6 +1831,9 @@ public final class LockShadeMaterial {
             }
             if (!applyElementBlendCompat(effCtx, bg, liveBlends)) {
                 applyViewBlurModeOnly(bg, viewMode);
+            }
+            if (useSfg && bg.getWidth() > 0 && bg.getHeight() > 0) {
+                invoke(sSetMiGlassSdfMaxSize, bg, (float) bg.getWidth(), (float) bg.getHeight());
             }
             applyGlassParams(bg, liveGlass);
             applyMaterialType(bg, 1, 1);
@@ -1243,9 +1875,27 @@ public final class LockShadeMaterial {
     }
 
     private static int readMaterialStyleFromInteractor(Object mi) {
-        Object val = LockShadeReflection.getObj(mi, "materialType");
-        if (val == null) val = LockShadeReflection.getObj(mi, "mMaterialType");
-        if (val == null) val = LockShadeReflection.getObj(mi, "materialState");
+        Object val = null;
+        Class<?> cls = mi.getClass();
+        Field cachedF = (sInteractorStyleClass == cls) ? sInteractorStyleField : null;
+        if (cachedF != null) {
+            try {
+                val = cachedF.get(mi);
+            } catch (Throwable ignored) {
+            }
+        } else {
+            Field f = LockShadeReflection.findField(cls, "materialType");
+            if (f == null) f = LockShadeReflection.findField(cls, "mMaterialType");
+            if (f == null) f = LockShadeReflection.findField(cls, "materialState");
+            sInteractorStyleClass = cls;
+            sInteractorStyleField = f;
+            if (f != null) {
+                try {
+                    val = f.get(mi);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
         if (val != null) {
             Object flowVal = LockShadeReflection.callOrNull(val, "getValue");
             if (flowVal != null) val = flowVal;
@@ -1269,12 +1919,19 @@ public final class LockShadeMaterial {
         if (v == known) return true;
         View ctrlContainer = LockShadeController.currentNotificationContainer();
         if (v == ctrlContainer) return true;
+        Boolean cached = VIEW_IS_NC_CACHE.get(v);
+        if (cached != null) return cached.booleanValue();
         String id = viewIdName(v);
         if (id.contains("notification_container") || id.contains("notification_stack")) {
+            VIEW_IS_NC_CACHE.put(v, Boolean.TRUE);
             return true;
         }
         View nssl = LockShadeController.currentNssl();
-        return nssl != null && nssl.getParent() == v;
+        boolean isParent = nssl != null && nssl.getParent() == v;
+        if (isParent || nssl != null) {
+            VIEW_IS_NC_CACHE.put(v, Boolean.valueOf(isParent));
+        }
+        return isParent;
     }
 
     private static View resolveMaterialTarget(View target) {
@@ -1322,6 +1979,10 @@ public final class LockShadeMaterial {
     }
 
     private static Context resolveStyleFixContext(Context fallback, int style) {
+        return resolveStyleFixContext(fallback, style, true);
+    }
+
+    private static Context resolveStyleFixContext(Context fallback, int style, boolean forKeyguard) {
         Object mi = sMatInteractor != null ? sMatInteractor.get() : null;
         if (mi != null && sInteractorViewStateField != null && sInteractorFixCtxMethod != null) {
             try {
@@ -1329,9 +1990,11 @@ public final class LockShadeMaterial {
                 Object flow = lazy != null ? LockShadeReflection.callOrNull(lazy, "getValue") : null;
                 Object vs = flow != null ? LockShadeReflection.callOrNull(flow, "getValue") : null;
                 Object notifStyle = vs != null ? LockShadeReflection.getObj(vs, "notifStyle") : null;
-                boolean lightWall = vs != null && LockShadeReflection.getBoolOr(vs, "isLightWallPaper", false);
+                boolean lightWall = forKeyguard && vs != null
+                        && LockShadeReflection.getBoolOr(vs, "isLightWallPaper", false);
                 if (notifStyle != null) {
-                    Object ctxObj = sInteractorFixCtxMethod.invoke(mi, notifStyle, Boolean.TRUE);
+                    Object ctxObj = sInteractorFixCtxMethod.invoke(
+                            mi, notifStyle, Boolean.valueOf(shouldUseKeyguardFixContextMode(forKeyguard)));
                     if (ctxObj instanceof Context) {
                         Context ctx = (Context) ctxObj;
                         int uiMode = ctx.getResources().getConfiguration().uiMode
@@ -1353,6 +2016,13 @@ public final class LockShadeMaterial {
     private static float[] loadLiveGlassParams(Context fixCtx, int kind, boolean unlocked) {
         if (fixCtx == null) return null;
         try {
+            Resources res = fixCtx.getResources();
+            int uiMode = res.getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            int key = packLiveGlassCacheKey(uiMode, kind, unlocked);
+            Object cached = LIVE_GLASS_CACHE.get(key);
+            if (cached != null) {
+                return cached == MISSING_RES_SENTINEL ? null : ((float[]) cached).clone();
+            }
             String arrayName;
             if (unlocked) {
                 arrayName = kind == KIND_FOCUS
@@ -1363,12 +2033,13 @@ public final class LockShadeMaterial {
                         ? "focus_notification_glass_params_on_keyguard"
                         : "notification_glass_params_on_keyguard";
             }
-            float[] arr = loadFloatArray(fixCtx.getResources(), "com.android.systemui", arrayName);
+            float[] arr = loadFloatArray(res, "com.android.systemui", arrayName);
             if (arr == null && kind == KIND_FOCUS) {
-                arr = loadFloatArray(fixCtx.getResources(), "com.android.systemui",
+                arr = loadFloatArray(res, "com.android.systemui",
                         unlocked ? "notification_glass_params_normal" : "notification_glass_params_on_keyguard");
             }
-            return arr;
+            LIVE_GLASS_CACHE.put(key, arr != null ? arr : MISSING_RES_SENTINEL);
+            return arr != null ? arr.clone() : null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -1378,34 +2049,43 @@ public final class LockShadeMaterial {
         if (fixCtx == null) return null;
         try {
             Resources res = fixCtx.getResources();
+            int uiMode = res.getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            int key = packLiveBlendsCacheKey(uiMode, kind, style, unlocked);
+            Object cached = LIVE_BLENDS_CACHE.get(key);
+            if (cached != null) {
+                return cached == MISSING_RES_SENTINEL ? null : (int[]) cached;
+            }
             Resources.Theme theme = fixCtx.getTheme();
             String pkg = "com.android.systemui";
+            int[] resolved;
             if (kind == KIND_MEDIA) {
-                return loadThreeBlend(res, theme, pkg,
+                resolved = loadThreeBlend(res, theme, pkg,
                         "media_notification_element_blend_shade_color_1", "media_notification_blend_mode_linear_light",
                         "media_notification_element_blend_shade_color_2", "media_notification_blend_mode_lab",
                         "media_notification_element_blend_shade_color_3", "media_notification_blend_mode_pure");
-            }
-            if (kind == KIND_FOCUS) {
-                return loadThreeBlend(res, theme, pkg,
+            } else if (kind == KIND_FOCUS) {
+                resolved = loadThreeBlend(res, theme, pkg,
                         "focus_notification_element_blend_shade_color_1", "blur_mode_linear_light",
                         "focus_notification_element_blend_shade_color_2", "blur_mode_lab",
                         "focus_notification_element_blend_shade_color_3", "blur_mode_pure");
-            }
-            if (kind == KIND_COLLAPSE) {
-                return loadTwoBlend(res, theme, pkg,
+            } else if (kind == KIND_COLLAPSE) {
+                resolved = loadTwoBlend(res, theme, pkg,
                         "collapse_group_notification_button_notification_center_color_1", "collapse_group_notification_button_mode_1",
                         "collapse_group_notification_button_notification_center_color_2", "collapse_group_notification_button_mode_2");
-            }
-            if (!unlocked && style == STYLE_BLUR) {
+            } else if (!unlocked && style == STYLE_BLUR) {
                 int[] kg = loadTwoBlend(res, theme, pkg,
                         "notification_element_blend_keyguard_color_1", "notification_element_blend_keyguard_mode_1",
                         "notification_element_blend_keyguard_color_2", "notification_element_blend_keyguard_mode_2");
-                if (kg != null) return kg;
+                resolved = kg != null ? kg : loadTwoBlend(res, theme, pkg,
+                        "notification_element_blend_shade_color_1", "notification_element_blend_shade_mode_1",
+                        "notification_element_blend_shade_color_2", "notification_element_blend_shade_mode_2");
+            } else {
+                resolved = loadTwoBlend(res, theme, pkg,
+                        "notification_element_blend_shade_color_1", "notification_element_blend_shade_mode_1",
+                        "notification_element_blend_shade_color_2", "notification_element_blend_shade_mode_2");
             }
-            return loadTwoBlend(res, theme, pkg,
-                    "notification_element_blend_shade_color_1", "notification_element_blend_shade_mode_1",
-                    "notification_element_blend_shade_color_2", "notification_element_blend_shade_mode_2");
+            LIVE_BLENDS_CACHE.put(key, resolved != null ? resolved : MISSING_RES_SENTINEL);
+            return resolved;
         } catch (Throwable ignored) {
             return null;
         }
@@ -1491,6 +2171,8 @@ public final class LockShadeMaterial {
         int uiMode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         if (sResourceUiMode == uiMode) return;
         sResourceUiMode = uiMode;
+        LIVE_GLASS_CACHE.clear();
+        LIVE_BLENDS_CACHE.clear();
         try {
             Resources res = ctx.getResources();
             Resources.Theme theme = ctx.getTheme();
@@ -1499,20 +2181,20 @@ public final class LockShadeMaterial {
             sSysNormalGlassParams = loadFloatArray(res, pkg, "notification_glass_params_normal");
             sSysFocusNormalGlassParams = loadFloatArray(res, pkg, "focus_notification_glass_params_normal");
 
-            int c1 = res.getIdentifier("notification_element_blend_shade_color_1", "color", pkg);
-            int c2 = res.getIdentifier("notification_element_blend_shade_color_2", "color", pkg);
-            int m1 = res.getIdentifier("notification_element_blend_shade_mode_1", "integer", pkg);
-            int m2 = res.getIdentifier("notification_element_blend_shade_mode_2", "integer", pkg);
+            int c1 = resolveSystemUiResId(res, "notification_element_blend_shade_color_1", "color", pkg);
+            int c2 = resolveSystemUiResId(res, "notification_element_blend_shade_color_2", "color", pkg);
+            int m1 = resolveSystemUiResId(res, "notification_element_blend_shade_mode_1", "integer", pkg);
+            int m2 = resolveSystemUiResId(res, "notification_element_blend_shade_mode_2", "integer", pkg);
             if (c1 != 0 && c2 != 0 && m1 != 0 && m2 != 0) {
                 sSysShadeBlends = new int[]{
                         res.getColor(c1, theme), res.getInteger(m1),
                         res.getColor(c2, theme), res.getInteger(m2)
                 };
             }
-            int kc1 = res.getIdentifier("notification_element_blend_keyguard_color_1", "color", pkg);
-            int kc2 = res.getIdentifier("notification_element_blend_keyguard_color_2", "color", pkg);
-            int km1 = res.getIdentifier("notification_element_blend_keyguard_mode_1", "integer", pkg);
-            int km2 = res.getIdentifier("notification_element_blend_keyguard_mode_2", "integer", pkg);
+            int kc1 = resolveSystemUiResId(res, "notification_element_blend_keyguard_color_1", "color", pkg);
+            int kc2 = resolveSystemUiResId(res, "notification_element_blend_keyguard_color_2", "color", pkg);
+            int km1 = resolveSystemUiResId(res, "notification_element_blend_keyguard_mode_1", "integer", pkg);
+            int km2 = resolveSystemUiResId(res, "notification_element_blend_keyguard_mode_2", "integer", pkg);
             if (kc1 != 0 && kc2 != 0 && km1 != 0 && km2 != 0) {
                 sSysKeyguardBlends = new int[]{
                         res.getColor(kc1, theme), res.getInteger(km1),
@@ -1540,9 +2222,9 @@ public final class LockShadeMaterial {
                     unlockedRes, unlockedTheme, pkg,
                     "collapse_group_notification_button_notification_center_color_1", "collapse_group_notification_button_mode_1",
                     "collapse_group_notification_button_notification_center_color_2", "collapse_group_notification_button_mode_2");
-            int contId = res.getIdentifier("notification_container_blur_radius", "dimen", pkg);
-            int smallId = res.getIdentifier("notification_glass_small_blur_max_radius", "dimen", pkg);
-            int bigId = res.getIdentifier("notification_glass_big_blur_max_radius", "dimen", pkg);
+            int contId = resolveSystemUiResId(res, "notification_container_blur_radius", "dimen", pkg);
+            int smallId = resolveSystemUiResId(res, "notification_glass_small_blur_max_radius", "dimen", pkg);
+            int bigId = resolveSystemUiResId(res, "notification_glass_big_blur_max_radius", "dimen", pkg);
             if (contId != 0) sSysContainerBlurRadius = res.getDimensionPixelSize(contId);
             if (smallId != 0) sSmallGlassBlurMax = res.getDimensionPixelSize(smallId);
             if (bigId != 0) sBigGlassBlurMax = res.getDimensionPixelSize(bigId);
@@ -1566,6 +2248,7 @@ public final class LockShadeMaterial {
         sGetMiBgBlurRadius = findViewMethod("getMiBackgroundBlurRadius");
         sSetMiGlass = findViewMethod("setMiGlass", float[].class);
         sSetMiGlassBlurRadius = findViewMethod("setMiGlassBlurRadius", int.class, int.class);
+        sSetMiGlassSdfMaxSize = findViewMethod("setMiGlassSdfMaxSize", float.class, float.class);
         sSetMiViewMaterialType = findViewMethod("setMiViewMaterialType", int.class);
         sSetForceSDFT = findViewMethod("setForceSDFT", boolean.class);
         sGetForceSDFT = findViewMethod("getForceSDFT");
@@ -1644,8 +2327,17 @@ public final class LockShadeMaterial {
         return null;
     }
 
+    private static int resolveSystemUiResId(Resources res, String name, String defType, String pkg) {
+        String key = defType + ":" + name;
+        Integer cached = RES_ID_CACHE.get(key);
+        if (cached != null) return cached.intValue();
+        int id = res.getIdentifier(name, defType, pkg);
+        RES_ID_CACHE.putIfAbsent(key, id);
+        return id;
+    }
+
     private static float[] loadFloatArray(Resources res, String pkg, String name) {
-        int id = res.getIdentifier(name, "array", pkg);
+        int id = resolveSystemUiResId(res, name, "array", pkg);
         if (id == 0) return null;
         String[] arr = res.getStringArray(id);
         if (arr == null || arr.length < 42) return null;
@@ -1657,10 +2349,10 @@ public final class LockShadeMaterial {
     private static int[] loadTwoBlend(Resources res, Resources.Theme theme, String pkg,
                                       String c1Name, String m1Name,
                                       String c2Name, String m2Name) {
-        int c1 = res.getIdentifier(c1Name, "color", pkg);
-        int c2 = res.getIdentifier(c2Name, "color", pkg);
-        int m1 = res.getIdentifier(m1Name, "integer", pkg);
-        int m2 = res.getIdentifier(m2Name, "integer", pkg);
+        int c1 = resolveSystemUiResId(res, c1Name, "color", pkg);
+        int c2 = resolveSystemUiResId(res, c2Name, "color", pkg);
+        int m1 = resolveSystemUiResId(res, m1Name, "integer", pkg);
+        int m2 = resolveSystemUiResId(res, m2Name, "integer", pkg);
         if (c1 == 0 || c2 == 0 || m1 == 0 || m2 == 0) return null;
         return new int[]{
                 res.getColor(c1, theme), res.getInteger(m1),
@@ -1672,12 +2364,12 @@ public final class LockShadeMaterial {
                                         String c1Name, String m1Name,
                                         String c2Name, String m2Name,
                                         String c3Name, String m3Name) {
-        int c1 = res.getIdentifier(c1Name, "color", pkg);
-        int c2 = res.getIdentifier(c2Name, "color", pkg);
-        int c3 = res.getIdentifier(c3Name, "color", pkg);
-        int m1 = res.getIdentifier(m1Name, "integer", pkg);
-        int m2 = res.getIdentifier(m2Name, "integer", pkg);
-        int m3 = res.getIdentifier(m3Name, "integer", pkg);
+        int c1 = resolveSystemUiResId(res, c1Name, "color", pkg);
+        int c2 = resolveSystemUiResId(res, c2Name, "color", pkg);
+        int c3 = resolveSystemUiResId(res, c3Name, "color", pkg);
+        int m1 = resolveSystemUiResId(res, m1Name, "integer", pkg);
+        int m2 = resolveSystemUiResId(res, m2Name, "integer", pkg);
+        int m3 = resolveSystemUiResId(res, m3Name, "integer", pkg);
         if (c1 == 0 || c2 == 0 || c3 == 0 || m1 == 0 || m2 == 0 || m3 == 0) return null;
         return new int[]{
                 res.getColor(c1, theme), res.getInteger(m1),
@@ -1748,11 +2440,9 @@ public final class LockShadeMaterial {
         try {
             Object entry = LockShadeReflection.callOrNull(row, "getEntry");
             if (entry == null) return KIND_ROW;
-            Field sbnF = entry.getClass().getField("mSbn");
-            Object sbn = sbnF.get(entry);
+            Object sbn = LockShadeReflection.getObj(entry, "mSbn");
             if (sbn == null) return KIND_ROW;
-            Field focusF = sbn.getClass().getField("mIsFocusNotification");
-            if (!focusF.getBoolean(sbn)) return KIND_ROW;
+            if (!LockShadeReflection.getBoolOr(sbn, "mIsFocusNotification", false)) return KIND_ROW;
             Object notifObj = LockShadeReflection.callOrNull(sbn, "getNotification");
             if (notifObj instanceof Notification) {
                 Bundle extras = ((Notification) notifObj).extras;
@@ -1769,25 +2459,37 @@ public final class LockShadeMaterial {
     private static String viewIdName(View v) {
         int id = v.getId();
         if (id == View.NO_ID) return "";
+        String cached = ID_NAME_CACHE.get(id);
+        if (cached != null) return cached;
+        String name;
         try {
-            return v.getResources().getResourceEntryName(id);
+            name = v.getResources().getResourceEntryName(id);
+            if (name == null) name = "";
         } catch (Throwable ignored) {
-            return "";
+            name = "";
         }
+        ID_NAME_CACHE.putIfAbsent(id, name);
+        return name;
     }
 
     public static String describe() {
         View nc = sBlurContainerView != null ? sBlurContainerView.get() : null;
         if (nc == null) nc = LockShadeController.currentNotificationContainer();
+        String ncSig = sHasLastContainerBlurSig
+                ? (sLastBlurEffRadius + ":" + sLastBlurEffSmall + ":" + sLastBlurEffBig + ":"
+                        + sLastBlurHasNotifUtil + ":" + sLastBlurUseSfg + ":" + sLastBlurSfgRev)
+                : "";
         return "style=" + currentMaterialStyle()
                 + ",obsRad=" + sObservedContainerMaxRadius + "/" + sObservedSmallBlurMax + "/" + sObservedBigBlurMax
-                + ",ncSig=" + sLastContainerBlurSig
+                + ",ncSig=" + ncSig
                 + ",ncLive=" + isViewContainerBlurLive(nc)
                 + ",dressed=" + DRESSED_ROWS.size()
                 + ",liveDressed=" + LIVE_DRESSED_ROWS.size()
+                + ",sfgManaged=" + SFG_MANAGED_ROWS.size()
                 + ",darkFix=" + sDarkGlassCorrections
                 + ",hlMod=" + sHlGlassModCount
                 + ",hlBlk=" + sHlBypassBlocks
+                + ",sfgBlk=" + sSfgBypassBlocks
                 + ",ctxNight=" + sLastFixCtxNight
                 + ",lastEff=" + sLastRowEffect
                 + ",compatG=" + fmtGlassPair(sLastCompatGlass0, sLastCompatGlass1)

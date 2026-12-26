@@ -1,5 +1,6 @@
 package com.os4.musiccover.cover;
 import com.os4.musiccover.HyperLightCompat;
+import com.os4.musiccover.HyperPosterCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.ProbeGuard;
 import com.os4.musiccover.Settings;
@@ -244,7 +245,11 @@ public final class CoverPush {
             }
             if (Main.sVideoWallpaper) showVideoCover(ctx, false, null, null, 0);
             out.putExtra("off", true);
+            out.putExtra("hpcompat", HyperPosterCompat.isCompatEnabled());
             ProbeGuard.send(ctx, out);
+            if (HyperPosterCompat.isCompatEnabled() && Main.sVideoWallpaper) {
+                CoverPalette.refreshSoon(220L);
+            }
             // The wallpaper process keeps what was up for 30s more (WallpaperArt.composedLater).
             if (sKeptUntil == Long.MAX_VALUE) {
                 sKeptUntil = android.os.SystemClock.uptimeMillis() + KEPT_AFTER_OFF_MS;
@@ -436,7 +441,11 @@ public final class CoverPush {
         else out.putExtra("jpg", jpg);
         // Send broadcast first so wallpaper process begins decoding/encoding immediately!
         out.putExtra("tsent", android.os.SystemClock.uptimeMillis());
+        out.putExtra("hpcompat", HyperPosterCompat.isCompatEnabled());
         ProbeGuard.send(ctx, out);
+        if (HyperPosterCompat.isCompatEnabled() && Main.sVideoWallpaper) {
+            CoverPalette.refreshSoon(220L);
+        }
         // After the send: the shade's background is not what anyone is waiting on.
         ShadeLayer.setArt(art);
         Xp.log(Main.TAG + "pushart " + w + "x" + h + " bias=" + Settings.BIAS.get()
@@ -496,10 +505,18 @@ public final class CoverPush {
                 try {
                     if (!on) {
                         Main.sVideoCoverBlurred = false;
+                        boolean hpBridgeWasActive = HyperPosterCompat.isWallpaperBridgeActive();
+                        HyperPosterCompat.clearCoverFromWallpaper();
                         if (HyperLightCompat.active()) {
                             if (Main.sCover != null) dropVideoCover();
                             HyperLightCompat.onCoverUpdated();
                             Xp.log(Main.TAG + "video cover off (hyperlight compat)");
+                            return;
+                        }
+                        if (hpBridgeWasActive) {
+                            // HyperPoster's WallpaperService owns the 380ms fade-out to super wallpaper.
+                            dropVideoCover();
+                            Xp.log(Main.TAG + "video cover off (hyperposter bridge crossfade)");
                             return;
                         }
                         // Keep the wallpaper's cut-out subject hidden until the fade ends.
@@ -587,6 +604,14 @@ public final class CoverPush {
                         iv.animate().cancel();
                         iv.setAlpha(0f);
                         iv.setVisibility(View.INVISIBLE);
+                    } else if (HyperPosterCompat.isBridgeConnected()) {
+                        // HyperPoster's WallpaperService runs the smooth 380ms enter / 260ms swap
+                        // crossfade directly below SystemUI; keep Main.sCover ready without a
+                        // competing duplicate fade on top of it.
+                        sCoverFadeWaitMs = 0L;
+                        iv.animate().cancel();
+                        sCoverFadingOut = null;
+                        iv.setAlpha(1f);
                     } else if (isNew || sCoverFadingOut == iv || (iv.getAlpha() <= 0f && !swap)) {
                         // A fade-out still in flight is cancelled rather than left to fight this
                         // one: it would drive the alpha back down as this drives it up. Reaching
@@ -599,6 +624,10 @@ public final class CoverPush {
                     if (HyperLightCompat.enabled()) {
                         HyperLightCompat.onCoverUpdated();
                     }
+                    if (HyperPosterCompat.isCompatEnabled()) {
+                        HyperPosterCompat.pushCoverToWallpaper(target);
+                    }
+                    syncLockscreenMotion();
                     Xp.log(Main.TAG + "video cover shown " + Main.sScreenW + "x" + Main.sScreenH
                             + " bias=" + Settings.BIAS.get() + (isNew ? " (new view)" : "")
                             + (artChanged ? " (new album)" : "")
@@ -623,6 +652,9 @@ public final class CoverPush {
                 if (iv == null || !Main.sCoverMode) return;
                 if (Main.sVideoCoverBlurred == blur) return;
                 Main.sVideoCoverBlurred = blur;
+                if (sLockMotionActive) {
+                    CompatVideo.setFrost(blur);
+                }
                 final Bitmap sharp = Main.sCoverBitmap;
                 final Bitmap frosted = Main.sCoverBlurBitmap;
                 if (sharp == null || sharp.isRecycled()) return;
@@ -644,6 +676,9 @@ public final class CoverPush {
                                             if (HyperLightCompat.enabled()) {
                                                 HyperLightCompat.onCoverUpdated();
                                             }
+                                            if (HyperPosterCompat.isCompatEnabled()) {
+                                                HyperPosterCompat.pushCoverToWallpaper(f);
+                                            }
                                         } else if (f != null && !HyperLightCompat.holdsCompatBitmap(f)) {
                                             f.recycle();
                                         }
@@ -661,6 +696,9 @@ public final class CoverPush {
                 applyVideoCoverCrossfade(iv, from, to, blur, false);
                 if (HyperLightCompat.enabled()) {
                     HyperLightCompat.onCoverUpdated();
+                }
+                if (HyperPosterCompat.isCompatEnabled()) {
+                    HyperPosterCompat.pushCoverToWallpaper(to);
                 }
             }
         });
@@ -735,6 +773,8 @@ public final class CoverPush {
                     sCoverFadingOut = null;
                     cover.animate().cancel();
                     clearVideoCoverBlur(cover);
+                    HyperPosterCompat.resetUnlockEffect(cover);
+                    if (sLockMotionActive) syncLockscreenMotion();
                     cover.setAlpha(0f);
                     if (cover.getVisibility() != View.INVISIBLE) cover.setVisibility(View.INVISIBLE);
                     return true;
@@ -760,15 +800,62 @@ public final class CoverPush {
                     hideVideoSurfaces();
                     return true;
                 }
-                // Only the AWAKE lock screen. The keyguard stays shown through the doze, and a
-                // live wallpaper's AOD is the OEM's plain one - the video goes black and only its
-                // cut-out subject stays. This view left up there turned the AOD into the album
-                // cover. Going down it takes the doze's own dimming; coming back it owes the
-                // fade below, so the wake dissolves from the video into the cover.
+                // Only the AWAKE lock screen for standard video wallpapers. When HyperPoster's
+                // WallpaperService bridge is active, the wallpaper window below SystemUI renders
+                // the music cover natively for both AOD (eliminating SystemUI parent-clip borders)
+                // and compositor backdrop (clock blend/glass). Only show Main.sCover over it when
+                // motion video, pull-up unlock blur, or transition fade needs a SystemUI view.
                 boolean asleep = Main.sCoverMode && !Main.screenOnCached();
+                boolean bridgeActive = HyperPosterCompat.isWallpaperBridgeActive();
+                boolean bridgeConnected = HyperPosterCompat.isBridgeConnected();
+                boolean aodKeep = asleep && Main.onKeyguardNow()
+                        && HyperPosterCompat.isCompatEnabled() && !bridgeActive;
                 boolean onKeyguard = Main.sCoverMode && Main.onKeyguardNow() && !asleep;
-                int want = onKeyguard ? View.VISIBLE : View.INVISIBLE;
+                boolean bridgeStaticRest = onKeyguard && (bridgeActive || bridgeConnected)
+                        && !sLockMotionActive
+                        && !HyperPosterCompat.isUnlockBlurActive()
+                        && sCoverFadeWaitMs <= 0L
+                        && sCoverBlurAnim == null;
+                boolean showCover = (onKeyguard && !bridgeStaticRest) || aodKeep;
+                int want = showCover ? View.VISIBLE : View.INVISIBLE;
                 if (cover.getVisibility() != want) cover.setVisibility(want);
+                if (cover instanceof ImageView) {
+                    applyAodDimFilter((ImageView) cover, aodKeep);
+                }
+                if (bridgeActive && asleep) {
+                    sCoverFadeWaitMs = 0L;
+                    if (sLockMotionActive) syncLockscreenMotion();
+                    hideVideoSurfaces();
+                    HyperPosterCompat.applyForegroundYield(true);
+                    HyperPosterCompat.resetUnlockEffect(cover);
+                    return true;
+                }
+                if (bridgeStaticRest) {
+                    if (cover.getAlpha() < 1f) {
+                        cover.animate().cancel();
+                        cover.setAlpha(1f);
+                    }
+                    hideVideoSurfaces();
+                    HyperPosterCompat.applyForegroundYield(true);
+                    HyperPosterCompat.applyUnlockEffectToCover(cover, false);
+                    if (!sLockMotionActive && Main.sVideoWallpaper && Settings.MOTION.on()
+                            && CompatVideo.hasSource()) {
+                        syncLockscreenMotion();
+                    }
+                    return true;
+                }
+                if (aodKeep) {
+                    if (cover.getAlpha() < 1f) {
+                        cover.animate().cancel();
+                        cover.setAlpha(1f);
+                    }
+                    sCoverFadeWaitMs = 0L;
+                    if (sLockMotionActive) syncLockscreenMotion();
+                    hideVideoSurfaces();
+                    HyperPosterCompat.applyForegroundYield(true);
+                    HyperPosterCompat.resetUnlockEffect(cover);
+                    return true;
+                }
                 if (asleep && cover.getAlpha() > 0f) {
                     cover.animate().cancel();
                     clearVideoCoverBlur(cover);
@@ -796,8 +883,19 @@ public final class CoverPush {
                 // TextureViews belong to MIUI there, and handing them back inside a layer the
                 // shade is drawing is what put a stray frame of the wallpaper into the first
                 // pull-down - setVideoSurfacesHidden() has the measurement.
-                if (!onKeyguard) return true;
+                if (!onKeyguard) {
+                    if (sLockMotionActive) syncLockscreenMotion();
+                    HyperPosterCompat.applyUnlockEffectToCover(cover, sCoverBlurAnim != null);
+                    return true;
+                }
                 hideVideoSurfaces();
+                HyperPosterCompat.applyForegroundYield(true);
+                HyperPosterCompat.applyUnlockEffectToCover(cover, sCoverBlurAnim != null);
+                if (!sLockMotionActive && HyperPosterCompat.isCompatEnabled()
+                        && Main.sVideoWallpaper && Settings.MOTION.on()
+                        && CompatVideo.hasSource()) {
+                    syncLockscreenMotion();
+                }
                 return true;
             } finally { android.os.Trace.endSection(); } }
         };
@@ -821,6 +919,23 @@ public final class CoverPush {
      * undone - an ancestor scaled by anything else (the unlock, the shade) is left to carry the
      * cover along as it always has.
      */
+    private static boolean sAodDimApplied;
+    private static final android.graphics.ColorFilter AOD_DIM_FILTER =
+            new android.graphics.PorterDuffColorFilter(
+                    android.graphics.Color.argb(150, 0, 0, 0),
+                    android.graphics.PorterDuff.Mode.SRC_ATOP);
+
+    private static void applyAodDimFilter(ImageView iv, boolean dim) {
+        if (sAodDimApplied == dim) return;
+        sAodDimApplied = dim;
+        iv.setColorFilter(dim ? AOD_DIM_FILTER : null);
+    }
+
+    /** Public entry point so HyperPosterCompat can update scale immediately on 120Hz drag. */
+    public static void syncCoverScale(View cover) {
+        if (cover != null) counterAodShrink(cover);
+    }
+
     private static void counterAodShrink(View cover) {
         float shrink = sAodShrink;
         View scaled = null;
@@ -834,15 +949,37 @@ public final class CoverPush {
             offX += v.getLeft();
             offY += v.getTop();
         }
-        float want = 1f;
-        if (scaled != null && shrink > 0f && shrink < 1f && scaled.getScaleX() == shrink) {
-            want = 1f / shrink;
-            cover.setPivotX(scaled.getPivotX() - offX);
-            cover.setPivotY(scaled.getPivotY() - offY);
+        float wantX = 1f;
+        float wantY = 1f;
+        boolean aodPivot = false;
+        if (scaled != null) {
+            float sx = scaled.getScaleX();
+            float sy = scaled.getScaleY();
+            // Under HyperPoster Full-Screen AOD compat, compensate ANY intermediate < 1.0 parent
+            // scale frame during sleep/wake so the cover never shrinks and exposes square borders.
+            boolean exactAod = shrink > 0f && shrink < 1f && sx == shrink;
+            boolean compatShrink = HyperPosterCompat.isCompatEnabled()
+                    && sx > 0.5f && sx < 0.999f && sy > 0.5f && sy < 0.999f;
+            if (exactAod || compatShrink) {
+                wantX = 1f / sx;
+                wantY = 1f / sy;
+                cover.setPivotX(scaled.getPivotX() - offX);
+                cover.setPivotY(scaled.getPivotY() - offY);
+                aodPivot = true;
+            }
         }
-        if (cover.getScaleX() != want) {
-            cover.setScaleX(want);
-            cover.setScaleY(want);
+        float unlockScale = HyperPosterCompat.activeUnlockScale();
+        if (unlockScale != 1f) {
+            wantX *= unlockScale;
+            wantY *= unlockScale;
+            if (!aodPivot && cover.getWidth() > 0 && cover.getHeight() > 0) {
+                cover.setPivotX(cover.getWidth() * 0.5f);
+                cover.setPivotY(cover.getHeight() * 0.5f);
+            }
+        }
+        if (cover.getScaleX() != wantX || cover.getScaleY() != wantY) {
+            cover.setScaleX(wantX);
+            cover.setScaleY(wantY);
         }
     }
 
@@ -1009,6 +1146,10 @@ public final class CoverPush {
     }
 
     private static ValueAnimator sCoverBlurAnim;
+
+    public static boolean isCoverBlurAnimRunning() {
+        return sCoverBlurAnim != null;
+    }
 
     private static void applyVideoCoverTransitionBlur(View v, float t, float peakDp) {
         if (v == null) return;
@@ -1230,9 +1371,85 @@ public final class CoverPush {
      * which case the next cover is already hiding it again.
      */
     private static void dropVideoCover() {
+        stopLockscreenMotion(false);
+        if (Main.sCover != null) applyAodDimFilter(Main.sCover, false);
         clearVideoCoverBlur(Main.sCover);
+        HyperPosterCompat.resetUnlockEffect(Main.sCover);
         Main.detachCover();
-        if (!Main.sCoverMode) Main.setDepthHidden(false);
+        if (!Main.sCoverMode) {
+            HyperPosterCompat.clearCoverFromWallpaper();
+            HyperPosterCompat.applyForegroundYield(false);
+            Main.setDepthHidden(false);
+        }
+    }
+
+    private static boolean sLockMotionListenerAttached;
+    private static boolean sLockMotionActive;
+
+    private static void ensureLockMotionListeners() {
+        if (sLockMotionListenerAttached) return;
+        sLockMotionListenerAttached = true;
+        CompatVideo.setLockscreenFrameListener(CoverPush::onLockscreenMotionFrame);
+        CompatVideo.setLockscreenSourceListener(CoverPush::syncLockscreenMotion);
+    }
+
+    /**
+     * Drives full-screen motion cover frames onto {@link Main#sCover} via {@link CompatVideo}
+     * when HyperPoster super wallpaper compat is active (since MiWallpaper's GL texture path is
+     * absent on super wallpapers). Hands off cleanly to LockShade when unlocked shade opens.
+     */
+    public static void syncLockscreenMotion() {
+        boolean want = HyperPosterCompat.isCompatEnabled()
+                && Main.sVideoWallpaper
+                && Main.sCoverMode
+                && Settings.MOTION.on()
+                && Settings.COVER_STYLE.get().mode == CoverCardStyle.FULL
+                && Main.onKeyguardNow()
+                && Main.screenOnCached()
+                && !HyperLightCompat.active()
+                && sCoverFadingOut == null
+                && Main.sCover != null
+                && CompatVideo.hasSource();
+        if (want) {
+            ensureLockMotionListeners();
+            if (Main.sScreenW > 0 && Main.sScreenH > 0) {
+                CompatVideo.setViewport(Main.sScreenW, Main.sScreenH);
+            }
+            CompatVideo.setFrost(Main.sVideoCoverBlurred);
+            sLockMotionActive = true;
+            CompatVideo.wantLockscreen(true);
+            onLockscreenMotionFrame();
+        } else {
+            stopLockscreenMotion(true);
+        }
+    }
+
+    private static void stopLockscreenMotion(boolean restoreStatic) {
+        if (!sLockMotionActive) return;
+        sLockMotionActive = false;
+        CompatVideo.wantLockscreen(false);
+        if (!restoreStatic) return;
+        ImageView iv = Main.sCover;
+        if (iv == null || !Main.sCoverMode) return;
+        Bitmap fallback = Main.sVideoCoverBlurred && Main.sCoverBlurBitmap != null
+                && !Main.sCoverBlurBitmap.isRecycled()
+                ? Main.sCoverBlurBitmap : Main.sCoverBitmap;
+        if (fallback != null && !fallback.isRecycled()) {
+            iv.setImageBitmap(fallback);
+        }
+    }
+
+    private static void onLockscreenMotionFrame() {
+        if (!sLockMotionActive || !HyperPosterCompat.isCompatEnabled() || !Main.sCoverMode
+                || !Main.onKeyguardNow() || !Main.screenOnCached() || HyperLightCompat.active()
+                || sCoverFadingOut != null || sOwedSwap != null) {
+            return;
+        }
+        ImageView iv = Main.sCover;
+        Bitmap frame = CompatVideo.frame();
+        if (iv != null && frame != null && !frame.isRecycled()) {
+            iv.setImageBitmap(frame);
+        }
     }
 
     /** A track change's crossfade, waiting for the window. See armCoverSwap(). */
@@ -1362,6 +1579,7 @@ public final class CoverPush {
         int vis = hide ? View.INVISIBLE : View.VISIBLE;
         if (bg != null) bg.setVisibility(vis);
         if (fg != null) fg.setVisibility(vis);
+        HyperPosterCompat.applyForegroundYield(hide);
         Main.sVideoWpOwed = false;
     }
 
@@ -1439,6 +1657,7 @@ public final class CoverPush {
         // out for itself - it only knows which engines it has BUILT, and those are built once
         // per process - and this side re-reads it before every push anyway. See videoPath().
         out.putExtra("video", Main.sVideoWallpaper);
+        out.putExtra("hpcompat", HyperPosterCompat.isCompatEnabled());
         out.putExtra("shared", sSharedLock);
         // For a shared still: the wallpaper process's own reading of the keyguard was measured
         // false with the phone locked, and its engine is only told at the next lock.

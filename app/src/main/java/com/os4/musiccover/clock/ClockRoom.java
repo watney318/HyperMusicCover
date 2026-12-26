@@ -24,6 +24,9 @@ public final class ClockRoom {
     /** Room re-evaluation uses the OEM's animation channel without replacing its source Y. */
     public static boolean sRoomReasserting;
 
+    /** True while a one-shot immediate reassert (e.g. LockShade entry/open) must snap without easing. */
+    private static boolean sImmediateReassert;
+
     /**
      * The clock gives way to the notifications only as far as they really reach: the stack's
      * own figure keeps room for one big notification whatever is there (NotificationStacking
@@ -38,9 +41,14 @@ public final class ClockRoom {
         float spread = spreadClockY(requested);
         if (!Float.isNaN(spread)) return resetClockRoom(spread);
         float room = roomForRowsNow(requested);
-        // An empty stack must immediately give back the edited clock position. Easing from
-        // an old notification constraint across a doze can otherwise retain a squeezed pose.
-        float out = sRoomUnobstructed ? resetClockRoom(room) : easeRoom(room);
+        // An empty stack, built-in LockShade pull/settle entry, or active user drag/fling scroll
+        // must track the target clock pose immediately without ClockRoom's 300ms easeRoom() lag.
+        boolean snapEntry = sImmediateReassert
+                || com.os4.musiccover.shade.LockShadeController.isSuppressingStackEntryAnim();
+        boolean interactiveScroll = isInteractiveStackScroll();
+        float out = ClockRoomPolicy.shouldBypassRoomEase(sRoomUnobstructed, snapEntry, interactiveScroll)
+                ? resetClockRoom(room)
+                : easeRoom(room);
         learnSpreadEnds(out);
         return out;
     }
@@ -111,6 +119,24 @@ public final class ClockRoom {
                 requested, top, top == Float.MAX_VALUE ? unobstructedClockY() : Float.NaN);
         ClockMove.noteRoom(requested, top, out);
         return out;
+    }
+
+    /** True while the user is actively dragging or flinging the notification stack. */
+    private static boolean isInteractiveStackScroll() {
+        if (com.os4.musiccover.shade.LockShadeTouch.isNsslTouchActive()) return true;
+        try {
+            View v = Main.sContainer;
+            if (v == null) return false;
+            Object it = Xp.getObjectField(v, "keyguardClockNotifInteractor");
+            if (it == null) return false;
+            Object syncFlow = Xp.getObjectField(it, "isBeingDraggedOrAnimating");
+            if (syncFlow == null) return false;
+            Object inner = Xp.getObjectField(syncFlow, "flow");
+            Object val = Xp.callMethod(inner != null ? inner : syncFlow, "getValue");
+            return Boolean.TRUE.equals(val);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static boolean systemClockUnobstructed() {
@@ -295,6 +321,18 @@ public final class ClockRoom {
      * A small nudge passes its equal-value early-out; roomForRows supplies the current boundary.
      */
     public static void reassertClockRoom() {
+        reassertClockRoomInternal(false);
+    }
+
+    /**
+     * Same as {@link #reassertClockRoom()}, but snaps immediately without {@code easeRoom()} or
+     * OEM Folme clock animation (used when LockShade enters or settles into {@code OPEN}).
+     */
+    public static void reassertClockRoomImmediate() {
+        reassertClockRoomInternal(true);
+    }
+
+    private static void reassertClockRoomInternal(boolean immediate) {
         if (Main.sHoldY != null) return;
         // A spread moving: roomForRows answers with its progress, whatever the stack says.
         float spread = spreadClockY(Float.MAX_VALUE);
@@ -323,15 +361,19 @@ public final class ClockRoom {
             // -> Folme setTo, false -> doNotifyHeightChangeAnimation). Copied from the system's
             // last, which follows the stack's list scroll frame by frame and so says jump, the
             // clock cut from one size to the other on every switch between the stack island's
-            // list and a card (2026-09-26). Ours is always a change of rows: animated.
+            // list and a card (2026-09-26). Ours is always a change of rows: animated, unless
+            // immediate snap was explicitly requested for LockShade entry.
             // Do not publish a fabricated notification position to the shared StateFlow.
             // Its other consumers and the next sleep/wake must retain the system's own Y.
             boolean wasReasserting = sRoomReasserting;
+            boolean wasImmediate = sImmediateReassert;
             sRoomReasserting = true;
+            sImmediateReassert = immediate;
             try {
-                Main.sNotifStateChange.invoke(v, y + sRoomNudge, false, Xp.callMethod(triple, "getThird"));
+                Main.sNotifStateChange.invoke(v, y + sRoomNudge, immediate, Xp.callMethod(triple, "getThird"));
             } finally {
                 sRoomReasserting = wasReasserting;
+                sImmediateReassert = wasImmediate;
             }
             ClockMove.noteReassert(y, true);
         } catch (Throwable t) {

@@ -20,6 +20,7 @@ import com.os4.musiccover.lyrics.LockLyrics;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
+import java.util.List;
 
 /**
  * Compatibility bridge for HyperLight's unlocked lockscreen-integrated notification centre
@@ -35,7 +36,7 @@ import java.lang.reflect.Field;
  * hide themselves.
  *
  * <p>No HyperLight obfuscated symbols are referenced here: all detection relies solely on standard
- * SystemUI classes and fields, gated behind {@link Settings#HYPERLIGHT_COMPAT}.
+ * SystemUI classes and fields, driven by built-in LockShade ({@link Settings#LOCK_SHADE}).
  */
 public final class HyperLightCompat {
 
@@ -60,14 +61,17 @@ public final class HyperLightCompat {
     private static volatile boolean sBuiltInActive;
     private static volatile int sBuiltInEnterGen;
     private static volatile float sBuiltInBackdropAlpha = 1f;
-    private static volatile boolean sLandscape;
     private static volatile float sTranslationX;
     private static volatile float sTranslationY;
     private static volatile float sRootAlpha = 1f;
     private static volatile int sRootHeight;
     private static volatile int sScreenWidth;
-    private static volatile int sSafeLeft;
-    private static volatile int sSafeRight;
+    private static boolean sLastPushedValid;
+    private static float sLastPushedTx;
+    private static float sLastPushedTy;
+    private static float sLastPushedAlpha;
+    private static int sLastPushedHeight;
+    private static float sLastPushedBackdropAlpha;
 
     private static volatile Class<?> sPanelCls;
     private static volatile Field sInterceptField;
@@ -92,20 +96,19 @@ public final class HyperLightCompat {
         try {
             Class<?> nssl = Xp.findClass(CLS_NSSL, cl);
             Xp.hookAll("sysui.compat.nssl_bar_state", nssl, "setStatusBarState", chain -> {
-                Object[] args = chain.getArgs().toArray();
-                if (args.length == 1 && args[0] instanceof Integer) {
+                List<Object> args = chain.getArgs();
+                if (args != null && args.size() == 1 && args.get(0) instanceof Integer) {
                     if (chain.getThisObject() instanceof View) {
                         sNssl = new WeakReference<>((View) chain.getThisObject());
                     }
-                    sNsslBarState = (Integer) args[0];
+                    sNsslBarState = (Integer) args.get(0);
                 }
                 Object res = chain.proceed();
-                if (enabled()) {
+                if (enabled()
+                        && !shouldSuppressPreDrawWatcher(
+                                sBuiltInActive,
+                                com.os4.musiccover.shade.LockShadeController.isActive())) {
                     reevaluate("nsslBarState=" + sNsslBarState);
-                    if (!Main.realKeyguardLocked() && sNsslBarState == 1) {
-                        ensurePreDraw();
-                        scheduleReevaluate();
-                    }
                 }
                 return res;
             });
@@ -124,7 +127,12 @@ public final class HyperLightCompat {
             Xp.hookAll("sysui.compat.kg_panel_vis", panelCls, "updateVisibility", chain -> {
                 noteKeyguardPanel(chain.getThisObject());
                 Object res = chain.proceed();
-                if (enabled()) reevaluate("updateVisibility");
+                if (enabled()
+                        && !shouldSuppressPreDrawWatcher(
+                                sBuiltInActive,
+                                com.os4.musiccover.shade.LockShadeController.isActive())) {
+                    reevaluate("updateVisibility");
+                }
                 return res;
             });
             Xp.log(TAG + "hooked KeyguardPanelViewController");
@@ -136,7 +144,7 @@ public final class HyperLightCompat {
             Class<?> clockInj = Xp.findClass(CLS_CLOCK_INJ, cl);
             Xp.hookAll("sysui.compat.clock_bottom", clockInj, "getClockBottom", chain -> {
                 Object orig = chain.proceed();
-                if (!active() || isLandscape() || !(orig instanceof Number)) return orig;
+                if (!active() || !(orig instanceof Number)) return orig;
                 float cardBottom = CoverCardLayer.drawnBottomPx();
                 if (Float.isNaN(cardBottom)) return orig;
                 float origVal = ((Number) orig).floatValue();
@@ -171,7 +179,7 @@ public final class HyperLightCompat {
     // ------------------------------------------------------------------ public state
 
     public static boolean enabled() {
-        return Settings.HYPERLIGHT_COMPAT.on() || Settings.LOCK_SHADE.on();
+        return Settings.LOCK_SHADE.on();
     }
 
     /** True only while built-in LockShade owns the unlocked lockscreen notification centre. */
@@ -179,20 +187,14 @@ public final class HyperLightCompat {
         return sBuiltInActive && !Main.realKeyguardLocked();
     }
 
-    /** True only while compat (external or built-in) is active on an unlocked lockscreen. */
+    /** True only while built-in LockShade is active on an unlocked lockscreen. */
     public static boolean active() {
-        return !Main.realKeyguardLocked()
-                && (sBuiltInActive || (Settings.HYPERLIGHT_COMPAT.on() && sActive));
+        return !Main.realKeyguardLocked() && sBuiltInActive;
     }
 
     /** True once the unlocked lockscreen shade has settled at rest (not pulling or switching). */
     public static boolean isSettledOpen() {
         return active() && isWithinSettledBounds(sTranslationX, sTranslationY);
-    }
-
-    /** True while active in landscape orientation (HyperLight splits clock left / notifs right). */
-    public static boolean isLandscape() {
-        return active() && sLandscape;
     }
 
     public static float rootTranslationX() {
@@ -239,27 +241,6 @@ public final class HyperLightCompat {
         return v;
     }
 
-    /** Updates safe horizontal insets from built-in LockShade landscape geometry. */
-    public static void setBuiltInLandscapeInsets(
-            boolean landscape, int screenWidth, int safeLeft, int safeRight) {
-        if (!sBuiltInActive && !landscape) return;
-        sLandscape = landscape;
-        if (landscape) {
-            if (screenWidth > 0) sScreenWidth = screenWidth;
-            sSafeLeft = Math.max(0, safeLeft);
-            sSafeRight = Math.max(0, safeRight);
-        } else {
-            sSafeLeft = 0;
-            sSafeRight = 0;
-        }
-    }
-
-    /** Left-half safe bounds `[left, right]` in screen pixels when active in landscape. */
-    public static int[] landscapeLeftColumn() {
-        int sw = sScreenWidth > 0 ? sScreenWidth : Main.screenWidth();
-        return landscapeLeftBounds(sw, sSafeLeft, sSafeRight);
-    }
-
     // ------------------------------------------------------------------ pure testable logic
 
     static boolean computeActive(boolean compatEnabled, boolean realLocked,
@@ -289,12 +270,38 @@ public final class HyperLightCompat {
         return compatActive && coverMode && !keepsWallpaper;
     }
 
-    static int[] landscapeLeftBounds(int screenWidth, int safeLeft, int safeRight) {
-        int w = Math.max(0, screenWidth);
-        int left = Math.max(0, Math.min(safeLeft, w));
-        int right = Math.max(left, w - Math.max(0, safeRight));
-        int mid = (left + right) / 2;
-        return new int[]{left, mid};
+    /**
+     * Built-in LockShade drives frames explicitly via {@link #onBuiltInFrame}, so the legacy
+     * 120Hz ViewTreeObserver PreDraw watcher must stay off whenever built-in LockShade is active.
+     */
+    static boolean shouldSuppressPreDrawWatcher(boolean builtInActive, boolean lockShadeActive) {
+        return builtInActive || lockShadeActive;
+    }
+
+    /** Returns true when a built-in LockShade frame differs materially from the previous push. */
+    static boolean shouldDispatchBuiltInFrame(
+            boolean hasPrevious,
+            float prevTx, float prevTy, float prevAlpha, int prevHeight, float prevBackdropAlpha,
+            float tx, float ty, float alpha, int height, float backdropAlpha) {
+        if (!hasPrevious) return true;
+        return prevHeight != height
+                || Math.abs(prevTx - tx) > 0.01f
+                || Math.abs(prevTy - ty) > 0.01f
+                || Math.abs(prevAlpha - alpha) > 0.0005f
+                || (tx == 0f) != (prevTx == 0f)
+                || (ty == 0f) != (prevTy == 0f)
+                || (alpha == 0f) != (prevAlpha == 0f)
+                || (alpha == 1f) != (prevAlpha == 1f)
+                || shouldSyncBackdropAlpha(true, prevBackdropAlpha, backdropAlpha);
+    }
+
+    /** Returns true when built-in backdrop alpha changed enough to require a cover-alpha sync. */
+    static boolean shouldSyncBackdropAlpha(
+            boolean hasPrevious, float prevBackdropAlpha, float backdropAlpha) {
+        if (!hasPrevious) return true;
+        return Math.abs(prevBackdropAlpha - backdropAlpha) > 0.0005f
+                || (backdropAlpha == 0f) != (prevBackdropAlpha == 0f)
+                || (backdropAlpha == 1f) != (prevBackdropAlpha == 1f);
     }
 
     private static float clamp01(float v) {
@@ -330,8 +337,16 @@ public final class HyperLightCompat {
         if (panel != null) noteKeyguardPanel(panel);
         if (nssl != null) sNssl = new WeakReference<>(nssl);
         if (root != null) sRoot = new WeakReference<>(root);
-        sLandscape = landscape;
-        if (sBuiltInActive == active && sActive == active) return;
+        if (active) {
+            Main.main().removeCallbacks(REEVAL_TASK);
+            sPostPending = false;
+            stopPreDraw();
+        }
+        sLastPushedValid = false;
+        if (sBuiltInActive == active && sActive == active) {
+            if (active && root != null) readRootMetrics(root);
+            return;
+        }
         sBuiltInActive = active;
         if (active) {
             if (root != null) readRootMetrics(root);
@@ -351,16 +366,36 @@ public final class HyperLightCompat {
     /** Pushes per-frame LockShade transforms to downstream cover/card/lyrics layers. */
     public static void onBuiltInFrame(
             float tx, float ty, float alpha, int height, float backdropAlpha) {
+        boolean hasPrev = sLastPushedValid;
+        boolean needDispatch = shouldDispatchBuiltInFrame(
+                hasPrev,
+                sLastPushedTx, sLastPushedTy, sLastPushedAlpha, sLastPushedHeight, sLastPushedBackdropAlpha,
+                tx, ty, alpha, height, backdropAlpha);
+        boolean needBackdrop = shouldSyncBackdropAlpha(hasPrev, sLastPushedBackdropAlpha, backdropAlpha)
+                || HyperLightBackdrop.isUsingFallbackWindow();
         sTranslationX = tx;
         sTranslationY = ty;
         sRootAlpha = alpha;
         sRootHeight = height;
         sBuiltInBackdropAlpha = backdropAlpha;
-        com.os4.musiccover.immersive.ImmersiveHost.onLockShadeFrame(
-                tx, ty, alpha, backdropAlpha);
+        if (!needDispatch && !needBackdrop) {
+            return;
+        }
+        sLastPushedValid = true;
+        sLastPushedTx = tx;
+        sLastPushedTy = ty;
+        sLastPushedAlpha = alpha;
+        sLastPushedHeight = height;
+        sLastPushedBackdropAlpha = backdropAlpha;
+        if (needDispatch) {
+            com.os4.musiccover.immersive.ImmersiveHost.onLockShadeFrame(
+                    tx, ty, alpha, backdropAlpha);
+        }
         if (active()) {
-            HyperLightBackdrop.syncHostAlpha();
-            if (Settings.LYRIC_HDR.on()) {
+            if (needBackdrop) {
+                HyperLightBackdrop.syncHostAlpha();
+            }
+            if (needDispatch && Settings.LYRIC_HDR.on()) {
                 LockLyrics.syncCompatWindow();
             }
         }
@@ -388,6 +423,13 @@ public final class HyperLightCompat {
         }
     }
 
+    /** Called when built-in LockShade enters or leaves settled OPEN (syncs clipped Classic video surface). */
+    public static void onBuiltInOpenPhaseChanged() {
+        if (active()) {
+            HyperLightBackdrop.syncVideoState();
+        }
+    }
+
     private static void scheduleReevaluate() {
         if (sPostPending) return;
         sPostPending = true;
@@ -396,27 +438,9 @@ public final class HyperLightCompat {
 
     public static void reevaluate(String why) {
         if (sBuiltInActive) return;
-        boolean compatOn = Settings.HYPERLIGHT_COMPAT.on();
-        boolean realLocked = Main.realKeyguardLocked();
-        Object panel = currentPanel();
-        boolean hasPanel = panel != null && sInterceptField != null;
-        boolean intercept = hasPanel && readInterceptInvisible(panel);
-        View root = keyguardRootView();
-        boolean rootShown = root != null && root.isShown();
-
-        if (!realLocked && compatOn && (intercept || sNsslBarState == 1 || sActive)) {
-            ensurePreDraw();
-        } else {
-            stopPreDraw();
-        }
-
-        if (root != null) readRootMetrics(root);
-
-        boolean next = computeActive(compatOn, realLocked, hasPanel, intercept, sNsslBarState, rootShown);
-        if (next != sActive) {
-            setActive(next, why);
-        } else if (next) {
-            syncCompatCover(false);
+        stopPreDraw();
+        if (sActive) {
+            setActive(false, why);
         }
     }
 
@@ -477,13 +501,20 @@ public final class HyperLightCompat {
                         MediaCard.applyMediaCard();
                         LockLyrics.attach();
                         LockLyrics.refresh();
-                        Main.startBlurSync("hyperlight-enter");
+                        // Built-in LockShade renders its backdrop synchronously in SystemUI, so a
+                        // short 48ms (3-4 frame) blur-resample pulse replaces the 1400ms wallpaper-IPC pump.
+                        if (Main.sCoverMode) {
+                            Main.startBlurSync("hyperlight-enter", 48L);
+                        }
                     });
                 });
             }
         } else {
             stopPreDraw();
             HyperLightBackdrop.hide(false);
+            if (!enteringKeyguard) {
+                Main.stopBlurSync();
+            }
             LockLyrics.onCompatExited();
             if (!Main.realKeyguardLocked() && !enteringKeyguard) {
                 ClockCollapse.release("hyperlight-nc-exit");
@@ -503,6 +534,12 @@ public final class HyperLightCompat {
     // ------------------------------------------------------------------ pre-draw watcher
 
     private static void ensurePreDraw() {
+        if (shouldSuppressPreDrawWatcher(
+                sBuiltInActive,
+                com.os4.musiccover.shade.LockShadeController.isActive())) {
+            stopPreDraw();
+            return;
+        }
         View root = keyguardRootView();
         if (root == null || !root.isAttachedToWindow()) return;
         ViewTreeObserver vto = root.getViewTreeObserver();
@@ -526,6 +563,12 @@ public final class HyperLightCompat {
     }
 
     private static void onPreDrawTick(View root) {
+        if (shouldSuppressPreDrawWatcher(
+                sBuiltInActive,
+                com.os4.musiccover.shade.LockShadeController.isActive())) {
+            stopPreDraw();
+            return;
+        }
         if (!enabled() || Main.realKeyguardLocked()) {
             if (sActive) setActive(false, "predraw-guard");
             else stopPreDraw();
@@ -554,23 +597,12 @@ public final class HyperLightCompat {
         sTranslationX = root.getTranslationX();
         sTranslationY = root.getTranslationY();
         sRootAlpha = root.getAlpha() * root.getTransitionAlpha();
+        int prevW = sScreenWidth;
+        int prevH = sRootHeight;
         sRootHeight = root.getHeight();
         sScreenWidth = root.getResources().getDisplayMetrics().widthPixels;
-        boolean prevLandscape = sLandscape;
-        sLandscape = root.getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_LANDSCAPE;
-        android.view.WindowInsets insets = root.getRootWindowInsets();
-        if (insets != null) {
-            android.view.DisplayCutout cutout = insets.getDisplayCutout();
-            android.graphics.Insets sys = insets.getInsetsIgnoringVisibility(
-                    android.view.WindowInsets.Type.statusBars()
-                            | android.view.WindowInsets.Type.navigationBars());
-            int cutL = cutout != null ? cutout.getSafeInsetLeft() : 0;
-            int cutR = cutout != null ? cutout.getSafeInsetRight() : 0;
-            sSafeLeft = Math.max(cutL, sys.left);
-            sSafeRight = Math.max(cutR, sys.right);
-        }
-        if (sActive && prevLandscape != sLandscape) {
+        if (sActive && prevW > 0 && prevH > 0 && (prevW != sScreenWidth || prevH != sRootHeight)) {
+            CoverPush.precomposeCompatAsync();
             CoverCardLayer.refresh();
             LockLyrics.refresh();
         }
@@ -650,11 +682,12 @@ public final class HyperLightCompat {
         return null;
     }
 
-    /** Host references preserved across hot reload so unlocked compat keeps working at once. */
+    /**
+     * Built-in LockShade now always uses native bottom-up layout (including flat-list mode),
+     * so bottom-up settle shifts and push-up holds remain active.
+     */
     public static boolean isBuiltInTopAnchored() {
-        return sBuiltInActive
-                && (com.os4.musiccover.shade.LockShadeLayout.isPortraitNoSinkActive()
-                || com.os4.musiccover.shade.LockShadeLayout.isLandscapeDualColumn());
+        return false;
     }
 
     public static Object[] save() {
@@ -681,12 +714,12 @@ public final class HyperLightCompat {
         }
         HyperLightBackdrop.retire();
         sBuiltInActive = false;
+        sLastPushedValid = false;
         sBuiltInBackdropAlpha = 1f;
         sNsslBarState = 0;
         sTranslationX = 0f;
         sTranslationY = 0f;
         sRootAlpha = 1f;
-        sLandscape = false;
     }
 
     public static String describe() {
@@ -699,7 +732,6 @@ public final class HyperLightCompat {
                 + " active=" + active()
                 + " rawActive=" + sActive
                 + " settled=" + isSettledOpen()
-                + " landscape=" + sLandscape
                 + " realLocked=" + Main.realKeyguardLocked()
                 + " hasPanel=" + hasPanel
                 + " interceptInvisible=" + intercept

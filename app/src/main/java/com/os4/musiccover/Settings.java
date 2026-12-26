@@ -901,15 +901,30 @@ public final class Settings {
             .file("wpblurfade");
 
     /**
-     * Apple Music's motion artwork in place of the still cover. Off by default. See MotionCover.
+     * Apple Music's motion artwork on the lock screen in place of the still cover. On by default.
+     * See MotionCover.
      */
     public static final Bool MOTION = new Bool(SettingSpec.MOTION)
-            .op("motion", "on", Absent.IGNORE).absent(false)
+            .op("motion", "on", Absent.IGNORE).absent(true)
             // The cover on screen now gets one, or loses its own.
             .then(c -> {
                 if (Main.sCoverMode) CoverPush.pushArtAsync(true, false);
+                CoverCardLayer.refresh();
             })
             .file("motion");
+
+    /**
+     * Apple Music's motion artwork in the unlocked lockscreen notification centre (LockShade).
+     * Off by default. See MotionCover, HyperLightBackdrop, and CoverCardLayer.
+     */
+    public static final Bool MOTION_SHADE = new Bool(SettingSpec.MOTION_SHADE)
+            .op("motion", "shade", Absent.IGNORE).absent(false)
+            .then(c -> {
+                if (Main.sCoverMode) CoverPush.pushArtAsync(true, false);
+                Main.main().post(HyperLightBackdrop::syncVideoState);
+                CoverCardLayer.refresh();
+            })
+            .file("motionshade");
 
     /**
      * Look up and download motion artwork on a metered network too - mobile data. Off by default.
@@ -1175,32 +1190,22 @@ public final class Settings {
             .op("pickup", "card", Absent.IGNORE).absent(true)
             .file("card");
 
-    // Third-party compatibility.
-
-    /** Sync lockscreen music cover and super island state into HyperLight's lockscreen shade. */
-    public static final Bool HYPERLIGHT_COMPAT = new Bool(SettingSpec.HYPERLIGHT_COMPAT)
-            .op("hyperlightcompat", "on", Absent.TOGGLE)
-            .apply((c, v) -> {
-                if (v) Settings.LOCK_SHADE.set(false);
-                Settings.HYPERLIGHT_COMPAT.set(v);
-                HyperLightCompat.onSettingChanged(v);
-                return true;
-            })
-            .file("hyperlightcompat");
-
     // Built-in unlocked lockscreen-integrated notification centre.
 
     /**
-     * Built-in lockscreen notification centre (unlocked pull-down). Off by default and mutually
-     * exclusive with {@link #HYPERLIGHT_COMPAT}. SystemUI binds live teardown/adoption via
-     * {@code LockShadeController.bindSettings()}.
+     * Built-in lockscreen notification centre (unlocked pull-down). Off by default. SystemUI binds
+     * live teardown/adoption via {@code LockShadeController.bindSettings()}.
      */
     public static final Bool LOCK_SHADE = new Bool(SettingSpec.LOCK_SHADE)
             .op("lockshade", "on", Absent.TOGGLE)
             .apply((c, v) -> {
-                if (v) Settings.HYPERLIGHT_COMPAT.set(false);
                 Settings.LOCK_SHADE.set(v);
                 return true;
+            })
+            .then(c -> {
+                if (Main.sCoverMode && Settings.MOTION_SHADE.on()) {
+                    CoverPush.pushArtAsync(true, false);
+                }
             })
             .file("lockshade");
 
@@ -1234,6 +1239,20 @@ public final class Settings {
                 return true;
             })
             .file("hyperlightsfgapi");
+
+    /**
+     * Compatibility mode for HyperPoster super wallpaper. Automatically synced with whether
+     * HyperPoster is the active super wallpaper on wallpaper changes, and can also be toggled
+     * manually from the experimental settings page.
+     */
+    public static final Bool HYPERPOSTER_COMPAT = new Bool(SettingSpec.HYPERPOSTER_COMPAT)
+            .op("hyperpostercompat", "on", Absent.TOGGLE)
+            .apply((c, v) -> {
+                Settings.HYPERPOSTER_COMPAT.set(v);
+                return true;
+            })
+            .then(c -> Main.main().post(HyperPosterCompat::onCompatSwitchChanged))
+            .file("hyperpostercompat");
 
     // ---------------------------------------------------------------- the doors
 

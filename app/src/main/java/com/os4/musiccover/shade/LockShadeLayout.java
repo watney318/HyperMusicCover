@@ -6,7 +6,6 @@ import android.content.res.Resources;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -38,68 +37,20 @@ import java.util.WeakHashMap;
 
 /**
  * Coordinates LockShade layout policies:
- * 1) {@code no_sink} vertical top anchoring (yielding to {@link LockHold} whenever clock-held),
- * 2) landscape dual-column split (clock on start/left, notifications/modal on end/right), and
- * 3) mirrored bottom {@code num_state_view} + Clear-All bar inside the overlay curtain.
+ * mirrored bottom {@code num_state_view} bar inside the overlay curtain.
+ * (Vertical {@code no_sink} anchoring is implemented in {@link LockShadeNoSink}.)
  */
 public final class LockShadeLayout {
     private LockShadeLayout() {}
 
-    /** Pure layout column bounds in window/screen coordinates. */
-    public static final class ColumnBounds {
-        public final int left;
-        public final int top;
-        public final int right;
-        public final int bottom;
-
-        public ColumnBounds(int left, int top, int right, int bottom) {
-            this.left = left;
-            this.top = Math.max(0, top);
-            this.right = Math.max(left, right);
-            this.bottom = Math.max(this.top, bottom);
-        }
-
-        public int width() {
-            return Math.max(0, right - left);
-        }
-
-        public int height() {
-            return Math.max(0, bottom - top);
-        }
-    }
-
-    /** Dual-column split geometry for landscape LockShade. */
-    public static final class LandscapeColumns {
-        public final ColumnBounds clockColumn;
-        public final ColumnBounds notifColumn;
-
-        public LandscapeColumns(ColumnBounds clockColumn, ColumnBounds notifColumn) {
-            this.clockColumn = clockColumn;
-            this.notifColumn = notifColumn;
-        }
-    }
-
-    private static final ThreadLocal<Integer> sSuppressSinkFolme = new ThreadLocal<>();
-
-    private static volatile boolean sLandscapeActive;
-    private static volatile float sAnchorY = Float.NaN;
-
     private static WeakReference<View> sModalViewRef = new WeakReference<>(null);
-    private static WeakReference<Object> sClockInjectorRef = new WeakReference<>(null);
     private static WeakReference<View> sOemNumStateRef = new WeakReference<>(null);
     private static WeakReference<Object> sHapticRef = new WeakReference<>(null);
     private static WeakReference<Object> sNotifVmRef = new WeakReference<>(null);
-    private static WeakReference<ViewGroup> sNsslChangedMinScrollRef = new WeakReference<>(null);
-
-    private static boolean sHasSavedMinScrollRange;
-    private static int sSavedMinScrollRange;
 
     private static boolean sHasSavedOemNumAlpha;
     private static float sSavedOemNumAlpha = 1f;
     private static final WeakHashMap<View, Float> sSavedOemNumChildTrans = new WeakHashMap<>();
-
-    private static boolean sShortcutsAlphaSaved;
-    private static float sSavedShortcutsAlpha = 1f;
 
     private static final class BottomBarHolder {
         final FrameLayout wrapper;
@@ -109,7 +60,6 @@ public final class LockShadeLayout {
         final TextView zenText;
         final TextView divider;
         final TextView count;
-        final TextView clearAll;
 
         BottomBarHolder(
                 FrameLayout wrapper,
@@ -118,8 +68,7 @@ public final class LockShadeLayout {
                 ImageView zenIcon,
                 TextView zenText,
                 TextView divider,
-                TextView count,
-                TextView clearAll) {
+                TextView count) {
             this.wrapper = wrapper;
             this.container = container;
             this.mirroredBar = mirroredBar;
@@ -127,13 +76,11 @@ public final class LockShadeLayout {
             this.zenText = zenText;
             this.divider = divider;
             this.count = count;
-            this.clearAll = clearAll;
         }
     }
 
     private static WeakReference<BottomBarHolder> sBottomBarRef = new WeakReference<>(null);
 
-    private static final Rect sClearAllScreenRect = new Rect();
     private static final Rect sCountBarScreenRect = new Rect();
     private static final int[] sTmpLoc = new int[2];
     private static final int[] sTmpRootLoc = new int[2];
@@ -162,8 +109,6 @@ public final class LockShadeLayout {
     private static int sLastMirroredTextColor = 0;
     private static int sLastDividerColor = 0;
     private static Drawable sLastZenDrawable;
-    private static String sLastClearAllText;
-    private static boolean sLastClearAllDark = false;
 
     // Performance caches to prevent 120Hz ConstraintLayout relayouts and repeated lookups.
     private static int sNumStateViewId = -1;
@@ -180,11 +125,8 @@ public final class LockShadeLayout {
     private static WeakReference<View> sCachedZenContainer = new WeakReference<>(null);
     private static Field sOemNumCountField;
     private static Field sOemNumCountVisField;
+    private static Field sOemNumZenField;
     private static Class<?> sOemNumFieldsClass;
-    private static long sLastNotifCountMs = 0L;
-    private static int sCachedNotifTotal = 0;
-    private static int sCachedNotifClearable = 0;
-    private static ViewGroup sCachedNotifCountNssl;
     private static long sLastNormalNotifCountMs = 0L;
     private static int sCachedNormalNotifCount = 0;
     private static ViewGroup sCachedNormalNotifNssl;
@@ -201,91 +143,19 @@ public final class LockShadeLayout {
     private static boolean sBottomBarActive = false;
     private static volatile boolean sMirroredHasCount = false;
     private static boolean sNumStateListenerRegistered = false;
+    private static final long BOTTOM_BAR_POLL_INTERVAL_MS = 64L;
+    private static final long GLOBAL_ZEN_CACHE_MS = 250L;
+    private static long sLastBottomBarPollMs = 0L;
+    private static long sLastGlobalZenReadMs = 0L;
+    private static Boolean sCachedGlobalZenEnabled;
     private static int sLastTickInNumState = -1;
     private static int sLastTickNormalCount = Integer.MIN_VALUE;
     private static int sLastTickOemCount = Integer.MIN_VALUE;
     private static int sLastTickOemCountVis = -1;
-    private static int sLastTickOemTop = Integer.MIN_VALUE;
+    private static int sLastTickOemZen = -1;
+    private static int sLastTickDateHidesZen = -1;
+    private static int sLastTickOemRelBottom = Integer.MIN_VALUE;
     private static final Runnable sDeferredBottomBarSync = LockShadeLayout::refreshBottomBarNow;
-
-    /**
-     * Adjusts the notification Y fed into SystemUI's clock interactor when {@code no_sink} or
-     * landscape dual-column mode is active, yielding unconditionally when {@link LockHold} holds.
-     */
-    public static float adjustNotifY(float requestedY) {
-        return adjustNotifY(
-                requestedY,
-                LockHold.clockHeld(),
-                LockShadeController.isActive(),
-                LockShadeController.config().noSink,
-                sLandscapeActive,
-                sAnchorY);
-    }
-
-    /** Pure policy decision for adjusting clock notification Y. */
-    public static float adjustNotifY(
-            float requestedY,
-            boolean clockHeld,
-            boolean lockShadeActive,
-            boolean noSink,
-            boolean landscapeDualColumn,
-            float anchorY) {
-        if (clockHeld || !lockShadeActive) return requestedY;
-        if (landscapeDualColumn) return Float.MAX_VALUE;
-        if (!noSink) return requestedY;
-        if (Float.isNaN(requestedY) || requestedY >= Float.MAX_VALUE / 2f) return requestedY;
-        if (Float.isFinite(anchorY) && anchorY > 0f) {
-            return Math.min(requestedY, anchorY);
-        }
-        return requestedY;
-    }
-
-    /** Pure dual-column calculation for landscape layout, handling display cutouts and RTL. */
-    public static LandscapeColumns computeLandscapeColumns(
-            int widthPx,
-            int heightPx,
-            int safeLeft,
-            int safeTop,
-            int safeRight,
-            int safeBottom,
-            int gutterPx,
-            boolean isRtl) {
-        int clampedW = Math.max(0, widthPx);
-        int clampedH = Math.max(0, heightPx);
-        int sLeft = Math.max(0, Math.min(safeLeft, clampedW));
-        int sRight = Math.max(0, Math.min(safeRight, clampedW - sLeft));
-        int sTop = Math.max(0, Math.min(safeTop, clampedH));
-        int sBottom = Math.max(0, Math.min(safeBottom, clampedH - sTop));
-
-        int usableLeft = sLeft;
-        int usableRight = Math.max(usableLeft, clampedW - sRight);
-        int usableWidth = Math.max(0, usableRight - usableLeft);
-        int gutter = Math.max(0, Math.min(gutterPx, usableWidth / 4));
-        int colWidth = Math.max(0, (usableWidth - gutter) / 2);
-
-        int colTop = sTop;
-        int colBottom = Math.max(colTop, clampedH - sBottom);
-
-        ColumnBounds leftCol = new ColumnBounds(usableLeft, colTop, usableLeft + colWidth, colBottom);
-        ColumnBounds rightCol = new ColumnBounds(
-                usableLeft + colWidth + gutter,
-                colTop,
-                Math.min(usableRight, usableLeft + colWidth * 2 + gutter),
-                colBottom);
-        return isRtl
-                ? new LandscapeColumns(rightCol, leftCol)
-                : new LandscapeColumns(leftCol, rightCol);
-    }
-
-    /** Pure visibility gate for the Clear-All pill button. */
-    public static boolean shouldShowClearAll(
-            boolean clearAllEnabled,
-            boolean lockShadeOpen,
-            float progress,
-            int notifCount,
-            boolean hasClearable) {
-        return clearAllEnabled && lockShadeOpen && progress > 0.35f && notifCount > 0 && hasClearable;
-    }
 
     /** Pure visibility gate for the mirrored {@code num_state_view} count pill. */
     public static boolean shouldShowCountBar(boolean lockShadeOpen, float progress, boolean hasContent) {
@@ -382,54 +252,16 @@ public final class LockShadeLayout {
     }
 
     public static boolean isLandscapeDualColumn() {
-        return sLandscapeActive;
-    }
-
-    public static boolean isPortraitNoSinkActive() {
-        return LockShadeController.enabled()
-                && LockShadeController.isActive()
-                && !sLandscapeActive
-                && LockShadeController.config().noSink
-                && !LockHold.clockHeld();
-    }
-
-    static void enterFolmeSuppression() {
-        Integer prev = sSuppressSinkFolme.get();
-        sSuppressSinkFolme.set(prev == null ? 1 : prev + 1);
-    }
-
-    static void exitFolmeSuppression() {
-        Integer prev = sSuppressSinkFolme.get();
-        if (prev == null || prev <= 1) {
-            sSuppressSinkFolme.remove();
-        } else {
-            sSuppressSinkFolme.set(prev - 1);
-        }
-    }
-
-    static boolean isFolmeSuppressed() {
-        Integer v = sSuppressSinkFolme.get();
-        return v != null && v > 0;
+        return false;
     }
 
     static View currentModalView() {
         return sModalViewRef.get();
     }
 
-    static float portraitNoSinkAnchorPx() {
-        return Float.isFinite(sAnchorY) && sAnchorY > 0f ? sAnchorY : 0f;
-    }
-
-    static void noteClockInjector(Object injector) {
-        if (injector != null) sClockInjectorRef = new WeakReference<>(injector);
-    }
-
     static void noteModalWindowView(View modalView) {
         if (modalView != null) {
             sModalViewRef = new WeakReference<>(modalView);
-            if (LockShadeLandscape.isActive() && LockShadeController.isActive()) {
-                LockShadeLandscape.applyModalWindow(modalView);
-            }
         }
     }
 
@@ -437,9 +269,25 @@ public final class LockShadeLayout {
         if (vm != null) sNotifVmRef = new WeakReference<>(vm);
     }
 
+    /** Pre-attaches the hidden bottom-bar wrapper while idle so mid-pull never triggers ConstraintLayout insertion. */
+    static void prewarmBottomBar(View root) {
+        if (!(root instanceof ViewGroup) || !root.isAttachedToWindow()) return;
+        BottomBarHolder existing = sBottomBarRef.get();
+        if (existing != null && existing.wrapper.getParent() == root) return;
+        BottomBarHolder bar = ensureBottomBarViews((ViewGroup) root);
+        if (bar != null) {
+            if (bar.container.getVisibility() != View.GONE) bar.container.setVisibility(View.GONE);
+            if (bar.wrapper.getVisibility() != View.GONE) bar.wrapper.setVisibility(View.GONE);
+        }
+    }
+
     static void onOpen() {
         ensureNumStateListener();
-        sLayoutSyncedForSessionGen = LockShadeController.sessionGen();
+        long gen = LockShadeController.sessionGen();
+        sLayoutSyncedForSessionGen = gen;
+        sLastNormalNotifCountMs = 0L;
+        sLastBottomBarPollMs = 0L;
+        sLastGlobalZenReadMs = 0L;
         update(LockShadeController.progress());
     }
 
@@ -458,6 +306,7 @@ public final class LockShadeLayout {
     static void onNumStateChanged(boolean inNumber) {
         if (!LockShadeController.isActive()) return;
         sLastNormalNotifCountMs = 0L;
+        sLastBottomBarPollMs = 0L;
         refreshBottomBarNow();
         View root = LockShadeController.currentRootView();
         if (root != null && root.isAttachedToWindow()) {
@@ -472,7 +321,7 @@ public final class LockShadeLayout {
         View rawNssl = LockShadeController.currentNssl();
         ViewGroup nssl = rawNssl instanceof ViewGroup ? (ViewGroup) rawNssl : null;
         if (root == null || nssl == null) return;
-        updateBottomBar(root, nssl, LockShadeController.progress(), sLandscapeActive);
+        updateBottomBar(root, nssl, LockShadeController.progress());
     }
 
     static void onProgress(float p) {
@@ -480,13 +329,11 @@ public final class LockShadeLayout {
             restoreAll();
             return;
         }
-        if (sLandscapeActive) {
-            update(p);
-            return;
-        }
         long gen = LockShadeController.sessionGen();
         if (sLayoutSyncedForSessionGen != gen) {
-            if (p < 0.32f) {
+            // Defer bottom-bar sync off Frame 0 of CC -> NC horizontal switch; enterOpen(true)
+            // schedules onOpen() on the next frame while the panel is still near-transparent.
+            if (p < 0.32f || LockShadeController.isControlCenterSwitching()) {
                 return;
             }
             sLayoutSyncedForSessionGen = gen;
@@ -505,26 +352,48 @@ public final class LockShadeLayout {
         }
     }
 
+    /**
+     * Pure policy check: bottom-bar dirty polling is only useful while LockShade is settled open
+     * and not horizontally switching to Control Center. During pull/settle/dismiss/switch frames
+     * {@code keyguardRootView} translates continuously, and alpha is driven directly by progress.
+     */
+    public static boolean shouldPollBottomBarDirty(int shadeState, boolean switchingCc) {
+        return shadeState == LockShadeState.OPEN && !switchingCc;
+    }
+
+    /**
+     * Computes {@code oemNum}'s bottom offset relative to {@code root} in root-local space so
+     * vertical root translations never look like an OEM bottom-margin change.
+     */
+    public static int computeRelativeOemBottomOffset(
+            int rootScreenTop, int rootHeight, int oemScreenTop, int oemHeight) {
+        if (rootHeight <= 0 || oemHeight <= 0) return Integer.MIN_VALUE;
+        return (rootScreenTop + rootHeight) - (oemScreenTop + oemHeight);
+    }
+
     static void onPreDrawTick() {
         if (!LockShadeController.isActive()) return;
+        if (!shouldPollBottomBarDirty(
+                LockShadeController.state(), LockShadeController.isControlCenterSwitching())) {
+            return;
+        }
         View root = LockShadeController.currentRootView();
         View rawNssl = LockShadeController.currentNssl();
         ViewGroup nssl = rawNssl instanceof ViewGroup ? (ViewGroup) rawNssl : null;
         if (root == null || nssl == null) return;
-        Configuration cfg = root.getResources().getConfiguration();
-        boolean landscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
-                && root.getWidth() > root.getHeight();
-        if (landscape) {
-            LockShadeLandscape.update(root, nssl, measureBottomBarHeight(root, nssl, LockShadeController.progress()));
-        } else {
-            if (LockShadeLandscape.isActive()) {
-                restoreLandscape();
-            }
-            checkPortraitBottomBarDirty(root, nssl);
-        }
+        checkPortraitBottomBarDirty(root, nssl);
     }
 
     private static void checkPortraitBottomBarDirty(View root, ViewGroup nssl) {
+        boolean rectMissing = sMirroredHasCount && sCountBarScreenRect.isEmpty();
+        long now = android.os.SystemClock.uptimeMillis();
+        if (sLastTickInNumState != -1
+                && !rectMissing
+                && sLastBottomBarPollMs != 0L
+                && (now - sLastBottomBarPollMs) < BOTTOM_BAR_POLL_INTERVAL_MS) {
+            return;
+        }
+        sLastBottomBarPollMs = now;
         int inNum = isCurrentlyInNumState() ? 1 : 0;
         int liveCount = inNum == 1
                 ? countNormalNotificationsCached(nssl, inNum != sLastTickInNumState)
@@ -535,7 +404,8 @@ public final class LockShadeLayout {
         }
         int count = Integer.MIN_VALUE;
         int vis = -1;
-        int oemTop = Integer.MIN_VALUE;
+        int oemZen = -1;
+        int oemRelBottom = Integer.MIN_VALUE;
         if (oemNum != null) {
             ensureOemNumFields(oemNum);
             if (sOemNumCountField != null) {
@@ -548,27 +418,42 @@ public final class LockShadeLayout {
                     vis = sOemNumCountVisField.getBoolean(oemNum) ? 1 : 0;
                 } catch (Throwable ignored) {}
             }
-            if (oemNum.isAttachedToWindow() && oemNum.getHeight() > 0) {
+            Boolean zenFieldVal = readOemZenEnabled(oemNum);
+            if (zenFieldVal != null) {
+                oemZen = zenFieldVal.booleanValue() ? 1 : 0;
+            } else {
+                View zenContainer = sCachedOemSubOwner.get() == oemNum ? sCachedZenContainer.get() : null;
+                if (zenContainer != null) {
+                    oemZen = (zenContainer.getVisibility() == View.VISIBLE && zenContainer.getAlpha() > 0.01f) ? 1 : 0;
+                }
+            }
+            if (oemNum.isAttachedToWindow() && oemNum.getHeight() > 0 && root.getHeight() > 0) {
                 oemNum.getLocationOnScreen(sTmpLoc);
-                oemTop = sTmpLoc[1];
+                root.getLocationOnScreen(sTmpRootLoc);
+                oemRelBottom = computeRelativeOemBottomOffset(
+                        sTmpRootLoc[1], root.getHeight(), sTmpLoc[1], oemNum.getHeight());
             }
         }
-        boolean rectMissing = sMirroredHasCount && sCountBarScreenRect.isEmpty();
-        boolean oemTopChanged = oemTop != sLastTickOemTop
-                && (oemTop == Integer.MIN_VALUE || sLastTickOemTop == Integer.MIN_VALUE
-                || Math.abs(oemTop - sLastTickOemTop) > 1);
+        int dateHidesZen = DateStatus.hidesZenAtBottom() ? 1 : 0;
+        boolean oemMarginChanged = oemRelBottom != sLastTickOemRelBottom
+                && (oemRelBottom == Integer.MIN_VALUE || sLastTickOemRelBottom == Integer.MIN_VALUE
+                || Math.abs(oemRelBottom - sLastTickOemRelBottom) > 1);
         if (inNum != sLastTickInNumState
                 || liveCount != sLastTickNormalCount
                 || count != sLastTickOemCount
                 || vis != sLastTickOemCountVis
-                || oemTopChanged
+                || oemZen != sLastTickOemZen
+                || dateHidesZen != sLastTickDateHidesZen
+                || oemMarginChanged
                 || rectMissing) {
             sLastTickInNumState = inNum;
             sLastTickNormalCount = liveCount;
             sLastTickOemCount = count;
             sLastTickOemCountVis = vis;
-            sLastTickOemTop = oemTop;
-            updateBottomBar(root, nssl, LockShadeController.progress(), false);
+            sLastTickOemZen = oemZen;
+            sLastTickDateHidesZen = dateHidesZen;
+            sLastTickOemRelBottom = oemRelBottom;
+            updateBottomBar(root, nssl, LockShadeController.progress());
         }
     }
 
@@ -577,6 +462,10 @@ public final class LockShadeLayout {
             restoreAll();
             return;
         }
+        // Reset orientation-dependent caches so Pad rotation recomputes bottom bar.
+        sLastBarBottomMargin = Integer.MIN_VALUE;
+        sLastTickOemRelBottom = Integer.MIN_VALUE;
+        sLastBottomBarPollMs = 0L;
         update(LockShadeController.progress());
     }
 
@@ -592,22 +481,19 @@ public final class LockShadeLayout {
         restoreAll();
         detachBottomBar();
         sModalViewRef = new WeakReference<>(null);
-        sClockInjectorRef = new WeakReference<>(null);
         sOemNumStateRef = new WeakReference<>(null);
         sHapticRef = new WeakReference<>(null);
         sNotifVmRef = new WeakReference<>(null);
-        sClearAllScreenRect.setEmpty();
         sCountBarScreenRect.setEmpty();
         sLastZenDrawable = null;
         sLastMirroredTypeface = null;
-        sLastClearAllText = null;
         sLastBarBottomMargin = Integer.MIN_VALUE;
         sNumStateViewId = -1;
         sAffordanceDimenId = -1;
         clearOemSubCache();
-        sLastNotifCountMs = 0L;
-        sCachedNotifCountNssl = null;
-        sAnchorY = Float.NaN;
+        sLastBottomBarPollMs = 0L;
+        sLastGlobalZenReadMs = 0L;
+        sCachedGlobalZenEnabled = null;
     }
 
     private static void update(float progress) {
@@ -619,190 +505,7 @@ public final class LockShadeLayout {
             return;
         }
 
-        Configuration cfg = root.getResources().getConfiguration();
-        boolean landscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
-                && root.getWidth() > root.getHeight();
-        sLandscapeActive = landscape;
-
-        if (!landscape) {
-            if (LockShadeLandscape.isActive()) {
-                restoreLandscape();
-            }
-            applyPortraitNoSink(root, nssl);
-        } else {
-            restoreMinScrollRange();
-            sAnchorY = Float.NaN;
-            int barH = measureBottomBarHeight(root, nssl, progress);
-            LockShadeLandscape.update(root, nssl, barH);
-            fadeOutPortraitShortcutsForLandscape(progress);
-        }
-
-        updateBottomBar(root, nssl, progress, landscape);
-    }
-
-    private static int measureBottomBarHeight(View root, ViewGroup nssl, float progress) {
-        ViewGroup rootGroup = root instanceof ViewGroup ? (ViewGroup) root : null;
-        if (rootGroup == null) return 0;
-        BottomBarHolder bar = ensureBottomBarViews(rootGroup);
-        if (bar == null) return 0;
-
-        View oemNum = findOemNumStateView(root);
-        syncFromOemNumState(bar, oemNum, nssl, root.getContext());
-        int[] notifInfo = countNotifications(nssl);
-        boolean showClear = shouldShowClearAll(
-                LockShadeController.config().clearAll,
-                LockShadeController.isActive(),
-                progress,
-                notifInfo[0],
-                notifInfo[1] > 0);
-        boolean showCount = shouldShowCountBar(
-                LockShadeController.isActive(),
-                progress,
-                bar.mirroredBar.getVisibility() == View.VISIBLE);
-        bar.clearAll.setVisibility(showClear ? View.VISIBLE : View.GONE);
-        if (!showClear && !showCount) {
-            return 0;
-        }
-        int h = bar.container.getHeight();
-        if (h <= 0) {
-            bar.container.measure(
-                    View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.AT_MOST),
-                    View.MeasureSpec.makeMeasureSpec(root.getHeight(), View.MeasureSpec.AT_MOST));
-            h = bar.container.getMeasuredHeight();
-        }
-        return Math.max(0, h);
-    }
-
-    private static void fadeOutPortraitShortcutsForLandscape(float progress) {
-        View shortcuts = LockShadeController.currentBottomShortcutsView();
-        if (shortcuts == null) return;
-        if (!sShortcutsAlphaSaved) {
-            sSavedShortcutsAlpha = shortcuts.getAlpha();
-            sShortcutsAlphaSaved = true;
-        }
-        float factor = smoothstep(0.05f, 0.85f, progress);
-        float targetAlpha = 1f - factor;
-        if (Math.abs(shortcuts.getAlpha() - targetAlpha) > 0.01f) {
-            shortcuts.setAlpha(targetAlpha);
-        }
-    }
-
-    private static void applyPortraitNoSink(View root, ViewGroup nssl) {
-        if (!LockShadeController.config().noSink || LockHold.clockHeld()) {
-            restoreMinScrollRange();
-            sAnchorY = Float.NaN;
-            return;
-        }
-        // Latch the unobstructed/initial clock bottom once per session so shrinking never ratchets anchorY.
-        if (Float.isNaN(sAnchorY)) {
-            sAnchorY = computeClockBottomAnchor(root);
-        }
-        applyZeroMinScrollRange(nssl);
-    }
-
-    private static float computeClockBottomAnchor(View root) {
-        float density = root.getResources().getDisplayMetrics().density;
-        float marginPx = 8f * density;
-        Object injector = sClockInjectorRef.get();
-        if (injector == null && Main.sContainer != null) {
-            try {
-                injector = Xp.getObjectField(Main.sContainer, "keyguardClockInjector");
-            } catch (Throwable ignored) {}
-        }
-        if (injector != null) {
-            try {
-                Object bottom = Xp.callMethod(injector, "getClockBottom");
-                if (bottom instanceof Number) {
-                    int b = ((Number) bottom).intValue();
-                    if (b > 0) return b + marginPx;
-                }
-            } catch (Throwable ignored) {}
-        }
-        if (Main.sContainer != null) {
-            int h = Main.sContainer.getHeight();
-            if (h > 0) return Main.sContainer.getTop() + h + marginPx;
-        }
-        return Float.NaN;
-    }
-
-    private static void applyZeroMinScrollRange(ViewGroup nssl) {
-        if (nssl == null) return;
-        try {
-            Field f = findField(nssl.getClass(), "mMinScrollRange");
-            if (f == null) return;
-            int current = f.getInt(nssl);
-            if (!sHasSavedMinScrollRange && current > 0) {
-                sSavedMinScrollRange = current;
-                sHasSavedMinScrollRange = true;
-                sNsslChangedMinScrollRef = new WeakReference<>(nssl);
-            }
-            if (current != 0) {
-                f.setInt(nssl, 0);
-                try {
-                    Xp.callMethod(nssl, "requestChildrenUpdate");
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static void restoreMinScrollRange() {
-        if (!sHasSavedMinScrollRange) return;
-        ViewGroup nssl = sNsslChangedMinScrollRef.get();
-        sHasSavedMinScrollRange = false;
-        sNsslChangedMinScrollRef = new WeakReference<>(null);
-        if (nssl == null) return;
-        try {
-            Field f = findField(nssl.getClass(), "mMinScrollRange");
-            if (f != null) {
-                f.setInt(nssl, sSavedMinScrollRange);
-                try {
-                    Xp.callMethod(nssl, "requestChildrenUpdate");
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static LandscapeColumns resolveRootLandscapeColumns(View root) {
-        int w = root.getWidth();
-        int h = root.getHeight();
-        float density = root.getResources().getDisplayMetrics().density;
-        int padH = Math.round(16f * density);
-        int padTop = Math.round(24f * density);
-        int padBottom = Math.round(20f * density);
-        int gutter = Math.round(24f * density);
-
-        int safeLeft = padH;
-        int safeRight = padH;
-        int safeTop = padTop;
-        int safeBottom = padBottom;
-
-        WindowInsets wi = root.getRootWindowInsets();
-        if (wi != null) {
-            Insets sys = wi.getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            safeLeft = Math.max(safeLeft, sys.left + Math.round(8f * density));
-            safeRight = Math.max(safeRight, sys.right + Math.round(8f * density));
-            safeTop = Math.max(safeTop, sys.top + Math.round(8f * density));
-            safeBottom = Math.max(safeBottom, sys.bottom + Math.round(12f * density));
-            DisplayCutout cutout = wi.getDisplayCutout();
-            if (cutout != null) {
-                safeLeft = Math.max(safeLeft, cutout.getSafeInsetLeft() + Math.round(8f * density));
-                safeRight = Math.max(safeRight, cutout.getSafeInsetRight() + Math.round(8f * density));
-            }
-        }
-
-        boolean rtl = root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-        return computeLandscapeColumns(w, h, safeLeft, safeTop, safeRight, safeBottom, gutter, rtl);
-    }
-
-    private static void restoreLandscape() {
-        sLandscapeActive = false;
-        LockShadeLandscape.restore();
-        if (sShortcutsAlphaSaved) {
-            View shortcuts = LockShadeController.currentBottomShortcutsView();
-            if (shortcuts != null) shortcuts.setAlpha(sSavedShortcutsAlpha);
-            sShortcutsAlphaSaved = false;
-        }
+        updateBottomBar(root, nssl, progress);
     }
 
     private static void restoreAll() {
@@ -810,14 +513,6 @@ public final class LockShadeLayout {
     }
 
     private static void restoreAll(boolean enteringKeyguard) {
-        if (enteringKeyguard) {
-            // Do not overwrite real-keyguard NSSL mMinScrollRange with an unlocked snapshot.
-            sHasSavedMinScrollRange = false;
-            sNsslChangedMinScrollRef = new WeakReference<>(null);
-        } else {
-            restoreMinScrollRange();
-        }
-        sAnchorY = Float.NaN;
         sLayoutSyncedForSessionGen = -1L;
         sBottomBarActive = false;
         sMirroredHasCount = false;
@@ -825,22 +520,23 @@ public final class LockShadeLayout {
         sLastTickNormalCount = Integer.MIN_VALUE;
         sLastTickOemCount = Integer.MIN_VALUE;
         sLastTickOemCountVis = -1;
-        sLastTickOemTop = Integer.MIN_VALUE;
+        sLastTickOemZen = -1;
+        sLastTickDateHidesZen = -1;
+        sLastTickOemRelBottom = Integer.MIN_VALUE;
+        sLastBottomBarPollMs = 0L;
+        sLastGlobalZenReadMs = 0L;
+        sCachedGlobalZenEnabled = null;
         View root = LockShadeController.currentRootView();
         if (root != null) {
             Gen.removeCallbacksOn(root, sDeferredBottomBarSync);
         }
-        restoreLandscape();
         restoreOemNumStateAlpha();
         stopNumBarReleaseSpring();
         sNumBarPressedTarget = false;
         hideBottomBar();
-        sLastNotifCountMs = 0L;
-        sCachedNotifCountNssl = null;
         sLastNormalNotifCountMs = 0L;
         sCachedNormalNotifCount = 0;
         sCachedNormalNotifNssl = null;
-        sClearAllScreenRect.setEmpty();
         sCountBarScreenRect.setEmpty();
     }
 
@@ -865,13 +561,33 @@ public final class LockShadeLayout {
         return bottomSafe;
     }
 
-    /** True only when the bottom bar should render DND (勿扰) itself instead of DateStatus. */
-    public static boolean shouldMirrorZen(
-            boolean dateStatusHidesZen, int zenViewMeasuredWidth, boolean zenTextVisible) {
-        return !dateStatusHidesZen && zenViewMeasuredWidth > 0 && zenTextVisible;
+    /**
+     * Resolves whether system DND (勿扰) is actually active for OEM {@code NotificationNumStateView}.
+     * OEM keeps {@code zen_view} measured with non-zero width and its child {@code zen_text}
+     * {@code VISIBLE} even while DND is off, toggling only {@code isZenModeEnabled} and outer
+     * {@code zen_view} visibility/alpha.
+     */
+    public static boolean resolveEffectiveZenEnabled(
+            Boolean oemZenField,
+            Boolean globalZenSetting,
+            boolean zenContainerVisible,
+            float zenContainerAlpha) {
+        if (Boolean.FALSE.equals(globalZenSetting)) {
+            return false;
+        }
+        if (oemZenField != null) {
+            return oemZenField.booleanValue();
+        }
+        return zenContainerVisible && zenContainerAlpha > 0.01f;
     }
 
-    private static void updateBottomBar(View root, ViewGroup nssl, float progress, boolean landscape) {
+    /** True only when DND (勿扰) is active and the bottom bar should render it instead of DateStatus. */
+    public static boolean shouldMirrorZen(
+            boolean dateStatusHidesZen, boolean zenModeEnabled, boolean zenTextVisible) {
+        return !dateStatusHidesZen && zenModeEnabled && zenTextVisible;
+    }
+
+    private static void updateBottomBar(View root, ViewGroup nssl, float progress) {
         ViewGroup rootGroup = root instanceof ViewGroup ? (ViewGroup) root : null;
         if (rootGroup == null) return;
 
@@ -884,34 +600,12 @@ public final class LockShadeLayout {
         }
         syncFromOemNumState(bar, oemNum, nssl, root.getContext());
 
-        boolean clearAllEnabled = LockShadeController.config().clearAll;
-        int notifCount = 0;
-        boolean hasClearable = false;
-        if (clearAllEnabled) {
-            int[] notifInfo = countNotificationsCached(nssl, progress);
-            notifCount = notifInfo[0];
-            hasClearable = notifInfo[1] > 0;
-        }
-        boolean showClear = shouldShowClearAll(
-                clearAllEnabled,
-                LockShadeController.isActive(),
-                progress,
-                notifCount,
-                hasClearable);
         boolean showCount = shouldShowCountBar(
                 LockShadeController.isActive(),
                 progress,
                 bar.mirroredBar.getVisibility() == View.VISIBLE);
 
-        int wantClearVis = showClear ? View.VISIBLE : View.GONE;
-        if (bar.clearAll.getVisibility() != wantClearVis) {
-            bar.clearAll.setVisibility(wantClearVis);
-        }
-        if (showClear) {
-            updateClearAllStyle(bar, root.getContext());
-        }
-
-        if (!showClear && !showCount) {
+        if (!showCount) {
             sBottomBarActive = false;
             sMirroredHasCount = false;
             bar.mirroredBar.animate().cancel();
@@ -919,7 +613,6 @@ public final class LockShadeLayout {
             bar.mirroredBar.setAlpha(1f);
             if (bar.container.getVisibility() != View.GONE) bar.container.setVisibility(View.GONE);
             if (bar.wrapper.getVisibility() != View.GONE) bar.wrapper.setVisibility(View.GONE);
-            sClearAllScreenRect.setEmpty();
             sCountBarScreenRect.setEmpty();
             return;
         }
@@ -936,13 +629,12 @@ public final class LockShadeLayout {
             bar.container.setTranslationY(0f);
         }
 
-        positionBottomBar(bar, root, rootGroup, oemNum, showClear, landscape);
+        positionBottomBar(bar, root, oemNum);
         boolean settledOrNeedRects = alpha > 0.25f && (progress >= 0.98f
-                || (showClear && sClearAllScreenRect.isEmpty())
-                || (showCount && sMirroredHasCount && sCountBarScreenRect.isEmpty()));
+                || (sMirroredHasCount && sCountBarScreenRect.isEmpty()));
         if (settledOrNeedRects || alpha <= 0.25f) {
-            recordHitRects(bar, alpha > 0.25f, showClear, showCount && sMirroredHasCount);
-        } else if (!sMirroredHasCount || !showCount) {
+            recordHitRects(bar, alpha > 0.25f, sMirroredHasCount);
+        } else if (!sMirroredHasCount) {
             sCountBarScreenRect.setEmpty();
         }
     }
@@ -1007,21 +699,8 @@ public final class LockShadeLayout {
         count.setVisibility(View.GONE);
         mirror.addView(count);
 
-        TextView clearBtn = new TextView(ctx);
-        clearBtn.setSingleLine(true);
-        clearBtn.setGravity(Gravity.CENTER);
-        clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        clearBtn.setPadding(Math.round(18f * d), Math.round(8f * d), Math.round(18f * d), Math.round(8f * d));
-        clearBtn.setText(resolveClearAllLabel(ctx));
-        clearBtn.setVisibility(View.GONE);
-
-        LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clearLp.topMargin = Math.round(6f * d);
-
         container.addView(mirror, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        container.addView(clearBtn, clearLp);
 
         FrameLayout.LayoutParams containerLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1035,19 +714,12 @@ public final class LockShadeLayout {
         applyConstraintMatchParentIfNeeded(wrapper);
 
         BottomBarHolder bar = new BottomBarHolder(
-                wrapper, container, mirror, zenIcon, zenText, divider, count, clearBtn);
+                wrapper, container, mirror, zenIcon, zenText, divider, count);
         Gen.layoutChange(mirror, (v, l, t, r, b, ol, ot, or, ob) -> {
             if (!sBottomBarActive || bar.container.getAlpha() <= 0.25f || !sMirroredHasCount) {
                 sCountBarScreenRect.setEmpty();
             } else {
                 captureRect(v, sCountBarScreenRect);
-            }
-        });
-        Gen.layoutChange(clearBtn, (v, l, t, r, b, ol, ot, or, ob) -> {
-            if (!sBottomBarActive || bar.container.getAlpha() <= 0.25f) {
-                sClearAllScreenRect.setEmpty();
-            } else {
-                captureRect(v, sClearAllScreenRect);
             }
         });
         sBottomBarRef = new WeakReference<>(bar);
@@ -1079,8 +751,7 @@ public final class LockShadeLayout {
         sLastBarBottomMargin = Integer.MIN_VALUE;
     }
 
-    private static void positionBottomBar(
-            BottomBarHolder bar, View root, ViewGroup host, View oemNum, boolean showClear, boolean landscape) {
+    private static void positionBottomBar(BottomBarHolder bar, View root, View oemNum) {
         if (bar == null) return;
         float d = root.getResources().getDisplayMetrics().density;
         int bottomSafe = Math.round(28f * d);
@@ -1102,29 +773,15 @@ public final class LockShadeLayout {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bar.container.getLayoutParams();
         if (lp == null) return;
         int targetMargin = bottomSafe;
-        if (!landscape && oemNum != null && oemNum.isAttachedToWindow()
+        if (oemNum != null && oemNum.isAttachedToWindow()
                 && oemNum.getHeight() > 0 && root.getHeight() > 0) {
             oemNum.getLocationOnScreen(sTmpLoc);
             root.getLocationOnScreen(sTmpRootLoc);
             int oemBottomMargin = (sTmpRootLoc[1] + root.getHeight()) - (sTmpLoc[1] + oemNum.getHeight());
             targetMargin = computePortraitBottomBarMargin(bottomSafe, root.getHeight(), true, oemBottomMargin);
         }
-        float targetTx = 0f;
-        if (landscape && root.getWidth() > 0) {
-            LockShadeLandscape.Metrics lm = LockShadeLandscape.currentMetrics();
-            float targetCenter;
-            if (lm != null && lm.notifWidth() > 0) {
-                targetCenter = (lm.notifLeft + lm.notifRight) * 0.5f;
-                targetMargin = Math.max(bottomSafe, lm.safeBottom + Math.round(12f * d));
-            } else {
-                LandscapeColumns cols = resolveRootLandscapeColumns(root);
-                targetCenter = (cols.notifColumn.left + cols.notifColumn.right) * 0.5f;
-            }
-            float hostCenter = host.getWidth() > 0 ? host.getWidth() * 0.5f : root.getWidth() * 0.5f;
-            targetTx = targetCenter - hostCenter;
-        }
-        if (Math.abs(bar.container.getTranslationX() - targetTx) > 0.25f) {
-            bar.container.setTranslationX(targetTx);
+        if (Math.abs(bar.container.getTranslationX()) > 0.25f) {
+            bar.container.setTranslationX(0f);
         }
         if (Math.abs(lp.bottomMargin - targetMargin) > 1
                 && (lp.bottomMargin != targetMargin || sLastBarBottomMargin != targetMargin)) {
@@ -1221,7 +878,7 @@ public final class LockShadeLayout {
             }
         }
 
-        int liveNormalCount = inNum ? countNormalNotificationsCached(nssl, true) : 0;
+        int liveNormalCount = inNum ? countNormalNotificationsCached(nssl, false) : 0;
         int effectiveCount = resolveEffectiveNumStateCount(liveNormalCount, oemNotifCount, oemModelCountVis);
         boolean allowCount = shouldShowMirroredCount(inNum, islandFolding, effectiveCount > 0);
         CharSequence rawCountTxt = countTv != null ? countTv.getText() : null;
@@ -1230,15 +887,25 @@ public final class LockShadeLayout {
                 ? (!TextUtils.isEmpty(formatted) ? formatted : rawCountTxt)
                 : null;
 
-        int zenMeasuredW = zenContainer != null
-                ? zenContainer.getMeasuredWidth()
-                : (zenTv != null ? zenTv.getMeasuredWidth() : 0);
+        boolean dateHidesZen = DateStatus.hidesZenAtBottom();
+        boolean zenContainerVis = zenContainer != null && zenContainer.getVisibility() == View.VISIBLE;
+        float zenContainerAlpha = zenContainer != null ? zenContainer.getAlpha() : 0f;
+        Boolean oemZenField = readOemZenEnabled(oemNum);
+        // Skip the Settings.Global ContentProvider IPC when OEM's in-process flag is already false:
+        // resolveEffectiveZenEnabled returns false regardless of globalZenSetting in that case.
+        Boolean globalZen = Boolean.FALSE.equals(oemZenField) ? null : readGlobalZenEnabled(ctx);
+        boolean zenModeEnabled = resolveEffectiveZenEnabled(
+                oemZenField,
+                globalZen,
+                zenContainerVis,
+                zenContainerAlpha);
         boolean allowZen = shouldMirrorZen(
-                DateStatus.hidesZenAtBottom(),
-                zenMeasuredW,
+                dateHidesZen,
+                zenModeEnabled,
                 zenTv != null && zenTv.getVisibility() == View.VISIBLE);
         CharSequence zenTxt = allowZen && zenTv != null ? zenTv.getText() : null;
-        CharSequence divTxt = divTv != null && divTv.getVisibility() == View.VISIBLE ? divTv.getText() : null;
+        CharSequence rawDivTxt = divTv != null ? divTv.getText() : null;
+        CharSequence divTxt = !TextUtils.isEmpty(rawDivTxt) ? rawDivTxt : " | ";
 
         boolean hasCount = !TextUtils.isEmpty(countTxt);
         sMirroredHasCount = hasCount;
@@ -1256,9 +923,19 @@ public final class LockShadeLayout {
         } else {
             bar.zenText.setVisibility(View.GONE);
         }
-        bar.divider.setVisibility(hasCount && hasZenText && !TextUtils.isEmpty(divTxt) ? View.VISIBLE : View.GONE);
-        if (!TextUtils.isEmpty(divTxt) && !TextUtils.equals(bar.divider.getText(), divTxt)) {
-            bar.divider.setText(divTxt);
+        boolean showDivider = hasCount && hasZenText && !TextUtils.isEmpty(divTxt);
+        bar.divider.setVisibility(showDivider ? View.VISIBLE : View.GONE);
+        if (showDivider) {
+            if (!TextUtils.equals(bar.divider.getText(), divTxt)) {
+                bar.divider.setText(divTxt);
+            }
+            if (divTv != null) {
+                int pl = divTv.getPaddingLeft();
+                int pr = divTv.getPaddingRight();
+                if (bar.divider.getPaddingLeft() != pl || bar.divider.getPaddingRight() != pr) {
+                    bar.divider.setPadding(pl, 0, pr, 0);
+                }
+            }
         }
 
         Drawable zenDrawable = allowZen && zenIconRaw instanceof ImageView && zenIconRaw.getVisibility() == View.VISIBLE
@@ -1279,37 +956,10 @@ public final class LockShadeLayout {
         bar.mirroredBar.setVisibility(any ? View.VISIBLE : View.GONE);
     }
 
-    private static void updateClearAllStyle(BottomBarHolder bar, Context ctx) {
-        if (bar == null) return;
-        boolean darkUi = (ctx.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        if (bar.clearAll.getBackground() != null && sLastClearAllDark == darkUi) return;
-        sLastClearAllDark = darkUi;
-        float d = ctx.getResources().getDisplayMetrics().density;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(24f * d);
-        if (darkUi) {
-            bg.setColor(0x4D2A2C34);
-            bg.setStroke(Math.max(1, Math.round(0.75f * d)), 0x33FFFFFF);
-            bar.clearAll.setTextColor(0xFFF2F4F8);
-        } else {
-            bg.setColor(0x66FFFFFF);
-            bg.setStroke(Math.max(1, Math.round(0.75f * d)), 0x44FFFFFF);
-            bar.clearAll.setTextColor(0xFF1A1C22);
-        }
-        bar.clearAll.setBackground(bg);
-    }
-
-    private static void recordHitRects(BottomBarHolder bar, boolean active, boolean showClear, boolean showCount) {
+    private static void recordHitRects(BottomBarHolder bar, boolean active, boolean showCount) {
         if (!active || bar == null) {
-            sClearAllScreenRect.setEmpty();
             sCountBarScreenRect.setEmpty();
             return;
-        }
-        if (showClear) {
-            captureRect(bar.clearAll, sClearAllScreenRect);
-        } else {
-            sClearAllScreenRect.setEmpty();
         }
         if (showCount) {
             captureRect(bar.mirroredBar, sCountBarScreenRect);
@@ -1326,13 +976,6 @@ public final class LockShadeLayout {
         }
         view.getLocationOnScreen(sTmpLoc);
         out.set(sTmpLoc[0], sTmpLoc[1], sTmpLoc[0] + view.getWidth(), sTmpLoc[1] + view.getHeight());
-    }
-
-    static boolean isPointInClearAll(float rawX, float rawY) {
-        return isPointInBottomControl(
-                rawX, rawY,
-                sClearAllScreenRect.left, sClearAllScreenRect.top,
-                sClearAllScreenRect.right, sClearAllScreenRect.bottom);
     }
 
     static boolean isPointInCountBar(float rawX, float rawY) {
@@ -1554,6 +1197,35 @@ public final class LockShadeLayout {
         sOemNumFieldsClass = cls;
         sOemNumCountField = findField(cls, "notificationCount");
         sOemNumCountVisField = findField(cls, "isNotificationCountViewVisible");
+        sOemNumZenField = findField(cls, "isZenModeEnabled");
+    }
+
+    private static Boolean readOemZenEnabled(View oemNum) {
+        if (oemNum == null) return null;
+        ensureOemNumFields(oemNum);
+        if (sOemNumZenField != null) {
+            try {
+                return Boolean.valueOf(sOemNumZenField.getBoolean(oemNum));
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static Boolean readGlobalZenEnabled(Context ctx) {
+        if (ctx == null) return null;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (sLastGlobalZenReadMs != 0L && (now - sLastGlobalZenReadMs) < GLOBAL_ZEN_CACHE_MS) {
+            return sCachedGlobalZenEnabled;
+        }
+        try {
+            Boolean val = Boolean.valueOf(
+                    android.provider.Settings.Global.getInt(ctx.getContentResolver(), "zen_mode", 0) != 0);
+            sCachedGlobalZenEnabled = val;
+            sLastGlobalZenReadMs = now;
+            return val;
+        } catch (Throwable ignored) {
+            return sCachedGlobalZenEnabled;
+        }
     }
 
     static void copyCountBarScreenRect(Rect out) {
@@ -1561,39 +1233,11 @@ public final class LockShadeLayout {
     }
 
     static boolean handleBottomControlTap(float rawX, float rawY) {
-        if (isPointInClearAll(rawX, rawY)) {
-            performClearAll();
-            return true;
-        }
         if (isPointInCountBar(rawX, rawY)) {
             performCountBarClick();
             return true;
         }
         return false;
-    }
-
-    static void performClearAll() {
-        View rawNssl = LockShadeController.currentNssl();
-        ViewGroup nssl = rawNssl instanceof ViewGroup ? (ViewGroup) rawNssl : null;
-        if (nssl == null) return;
-        triggerClearHaptic(nssl);
-        boolean hasPersistent = hasNonClearableSilentNotifications(nssl);
-        try {
-            Method m = findMethod(nssl.getClass(), "clearNotifications",
-                    int.class, boolean.class, boolean.class);
-            if (m != null) {
-                m.invoke(nssl, 0, Boolean.TRUE, Boolean.valueOf(!hasPersistent));
-                return;
-            }
-            Method m2 = findMethod(nssl.getClass(), "clearNotifications", int.class, boolean.class);
-            if (m2 != null) {
-                m2.invoke(nssl, 0, Boolean.TRUE);
-                return;
-            }
-            Xp.callMethod(nssl, "clearNotifications", 0, true);
-        } catch (Throwable t) {
-            Xp.w("LockShadeLayout clearNotifications failed: " + t);
-        }
     }
 
     static boolean performCountBarClick() {
@@ -1661,71 +1305,6 @@ public final class LockShadeLayout {
             } catch (Throwable ignored) {}
         }
         return haptic;
-    }
-
-    private static void triggerClearHaptic(View fallbackView) {
-        Object haptic = resolveHapticFeedBack(fallbackView);
-        if (haptic != null) {
-            try {
-                Xp.callMethod(haptic, "clearAllNotifications");
-                return;
-            } catch (Throwable ignored) {}
-        }
-        if (fallbackView != null) {
-            fallbackView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
-        }
-    }
-
-    private static int[] countNotificationsCached(ViewGroup nssl, float progress) {
-        long now = android.os.SystemClock.uptimeMillis();
-        if (progress < 0.99f
-                && sCachedNotifCountNssl == nssl
-                && sLastNotifCountMs != 0L
-                && (now - sLastNotifCountMs) < 120L) {
-            return new int[]{sCachedNotifTotal, sCachedNotifClearable};
-        }
-        int[] res = countNotifications(nssl);
-        sCachedNotifCountNssl = nssl;
-        sCachedNotifTotal = res[0];
-        sCachedNotifClearable = res[1];
-        sLastNotifCountMs = now;
-        return res;
-    }
-
-    private static int[] countNotifications(ViewGroup nssl) {
-        int total = 0;
-        int clearable = 0;
-        if (nssl == null) return new int[]{0, 0};
-        for (int i = 0; i < nssl.getChildCount(); i++) {
-            View child = nssl.getChildAt(i);
-            if (child.getVisibility() != View.VISIBLE) continue;
-            String name = child.getClass().getName();
-            if (!name.contains("ExpandableNotificationRow")) continue;
-            total++;
-            try {
-                Object entry = Xp.getObjectField(child, "mEntry");
-                Boolean isClearable = entry != null ? (Boolean) Xp.callMethod(entry, "isClearable") : Boolean.TRUE;
-                if (Boolean.TRUE.equals(isClearable)) clearable++;
-            } catch (Throwable ignored) {
-                clearable++;
-            }
-        }
-        return new int[]{total, clearable};
-    }
-
-    private static boolean hasNonClearableSilentNotifications(ViewGroup nssl) {
-        if (nssl == null) return false;
-        for (int i = 0; i < nssl.getChildCount(); i++) {
-            View child = nssl.getChildAt(i);
-            if (child.getVisibility() != View.VISIBLE) continue;
-            if (!child.getClass().getName().contains("ExpandableNotificationRow")) continue;
-            try {
-                Object entry = Xp.getObjectField(child, "mEntry");
-                Boolean isClearable = entry != null ? (Boolean) Xp.callMethod(entry, "isClearable") : Boolean.TRUE;
-                if (!Boolean.TRUE.equals(isClearable)) return true;
-            } catch (Throwable ignored) {}
-        }
-        return false;
     }
 
     private static View findOemNumStateView(View root) {
@@ -1993,28 +1572,6 @@ public final class LockShadeLayout {
     private static TextView findSubTextView(View root, String fieldName, String idName) {
         View v = findSubView(root, fieldName, idName);
         return v instanceof TextView ? (TextView) v : null;
-    }
-
-    private static String resolveClearAllLabel(Context ctx) {
-        if (sLastClearAllText != null) return sLastClearAllText;
-        Resources res = ctx.getResources();
-        String[] names = {"clear_all_notifications_text", "notifications_clear_all", "accessibility_clear_all"};
-        for (String name : names) {
-            int id = res.getIdentifier(name, "string", "com.android.systemui");
-            if (id != 0) {
-                try {
-                    String s = res.getString(id);
-                    if (!TextUtils.isEmpty(s)) {
-                        sLastClearAllText = s;
-                        return s;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-        Locale loc = ctx.getResources().getConfiguration().getLocales().get(0);
-        String lang = loc != null ? loc.getLanguage() : "";
-        sLastClearAllText = "zh".equalsIgnoreCase(lang) ? "清除通知" : "Clear all";
-        return sLastClearAllText;
     }
 
     private static Class<?> findClassOrNull(String name, ClassLoader cl) {

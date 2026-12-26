@@ -3,12 +3,14 @@ name: Custom Release
 on:
   push:
     tags:
+      - 'v*_watney'
+      - 'v*_watney*'
       - 'v*-watney'
       - 'v*-watney*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag or version to build (defaults to latest v*-watney* or app/build.gradle.kts)'
+        description: 'Tag or version to build (defaults to latest v*_watney* / v*-watney* or app/build.gradle.kts)'
         required: false
         default: ''
 
@@ -44,11 +46,11 @@ jobs:
             else
               vname=$(grep -oP 'findProperty\("mcVersionName"\) as String\?\) \?: "\K[^"]+' app/build.gradle.kts || true)
               vsuf=$(grep -oP 'findProperty\("mcVersionSuffix"\) as String\?\) \?: "\K[^"]+' app/build.gradle.kts || true)
-              tag="v${vname:-0.9.62}${vsuf:--watney}"
+              tag="v${vname:-0.9.62}${vsuf:-_watney}"
             fi
           fi
-          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-watney(\.?([0-9]+))?)?$ ]]; then
-            echo "Invalid tag format: $tag (expected vX.Y.Z-watney, vX.Y.Z-watneyN, or vX.Y.Z-watney.N)" >&2
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)([_-]watney(\.?([0-9]+))?)?$ ]]; then
+            echo "Invalid tag format: $tag (expected vX.Y.Z_watney, vX.Y.Z_watneyN, vX.Y.Z_watney.N, or legacy -watney*)" >&2
             exit 1
           fi
           major="${BASH_REMATCH[1]}"

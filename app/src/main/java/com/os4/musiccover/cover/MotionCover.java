@@ -1,6 +1,8 @@
 package com.os4.musiccover.cover;
 
 import com.os4.musiccover.Gen;
+import com.os4.musiccover.HyperLightCompat;
+import com.os4.musiccover.HyperPosterCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.ProbeGuard;
 import com.os4.musiccover.Settings;
@@ -46,7 +48,8 @@ public final class MotionCover {
     private static final String TAG = "[MCMotion] ";
 
     private static final String DIR = "motion";
-    private static final String INDEX = "index_v2.txt";
+    private static final String INDEX = "index_v3.txt";
+    private static final String PREV_INDEX = "index_v2.txt";
     // 300MB held about 30 albums at 5-15MB each, and an album played that morning had been
     // pushed out by evening (2026-10-14, 1989 evicted with 34 files on disk).
     private static final long CACHE_BYTES = 1024L * 1024 * 1024;
@@ -67,7 +70,36 @@ public final class MotionCover {
     private static float sSentBias = Float.NaN;
     private static String sPlayingFile;
     private static boolean sPlayingCard;
+    private static String sSharedPath;
+    private static boolean sWallpaperActive;
+    private static boolean sCompatActive;
     private static String sLast = "nothing yet";
+
+    /** Whether at least one target needs a motion video for the current cover style. */
+    public static boolean shouldFetchVideo(boolean card, boolean lockMotion, boolean shadeMotion,
+                                           boolean videoWallpaper, boolean lockShadeEnabled) {
+        return shouldFetchVideo(card, lockMotion, shadeMotion, videoWallpaper, lockShadeEnabled, false);
+    }
+
+    /** Overload aware of HyperPoster super wallpaper compat (renders full motion via CompatVideo). */
+    public static boolean shouldFetchVideo(boolean card, boolean lockMotion, boolean shadeMotion,
+                                           boolean videoWallpaper, boolean lockShadeEnabled,
+                                           boolean hyperPosterCompat) {
+        boolean shadeWant = shadeMotion && lockShadeEnabled;
+        if (card) return lockMotion || shadeWant;
+        boolean lockWant = lockMotion && (!videoWallpaper || hyperPosterCompat);
+        return lockWant || shadeWant;
+    }
+
+    private static boolean anyEnabled(boolean card) {
+        return shouldFetchVideo(
+                card,
+                Settings.MOTION.on(),
+                Settings.MOTION_SHADE.on(),
+                Main.sVideoWallpaper,
+                HyperLightCompat.enabled(),
+                HyperPosterCompat.isCompatEnabled());
+    }
 
     /** Copies to the shared directory; never queued behind a lookup on the network. */
     private static synchronized Handler io() {
@@ -136,14 +168,6 @@ public final class MotionCover {
 
     private static void track(Context ctx, String title, String artist, String album, long dur,
                               boolean card) {
-        // The full-screen cover over a video lock wallpaper is a view in SystemUI, not the
-        // wallpaper's texture, and there is no image engine there to draw a video into.
-        if (!card && Main.sVideoWallpaper) {
-            sGen++;
-            sWantKey = "";
-            stopVideo("video lock wallpaper");
-            return;
-        }
         // 保留壁纸 puts no cover up, so there is nothing for a video to stand in for. Not
         // card is not full screen: the switch is only hidden there, still on, and the video
         // went to the wallpaper over the user's own (2026-10-14).
@@ -153,10 +177,17 @@ public final class MotionCover {
             stopVideo("keep wallpaper");
             return;
         }
-        if (!Settings.MOTION.on() || title == null || title.trim().isEmpty()) {
+        // The full-screen cover over a video lock wallpaper cannot draw into the wallpaper
+        // process, so full-screen motion only fetches when LockShade/HyperLightCompat wants it.
+        if (!anyEnabled(card) || title == null || title.trim().isEmpty()) {
             sGen++;
             sWantKey = "";
-            stopVideo(Settings.MOTION.on() ? "no title" : "off");
+            boolean enabled = anyEnabled(card);
+            String why = enabled ? "no title"
+                    : (!card && Main.sVideoWallpaper && Settings.MOTION.on()
+                            && !(Settings.MOTION_SHADE.on() && HyperLightCompat.enabled())
+                            ? "video lock wallpaper" : "off");
+            stopVideo(why);
             return;
         }
         watchNetwork(ctx);
@@ -164,14 +195,8 @@ public final class MotionCover {
         // Asked already, for this cover: playing, being looked up, or known to have none. The
         // metadata fires on every state change, and for some players on every sung line.
         if (key.equals(sWantKey) && sWantCard == card) {
-            if (!card && sPlayingFile != null && Settings.BIAS.get() != sSentBias) {
-                sSentBias = Settings.BIAS.get();
-                Intent i = new Intent("com.os4.musiccover.WPROBE");
-                i.setPackage("com.miui.miwallpaper");
-                i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                i.putExtra("op", "vidbias");
-                i.putExtra("bias", Settings.BIAS.get());
-                ProbeGuard.send(ctx, i);
+            if (!card && sPlayingFile != null) {
+                syncFullTargets(ctx);
             }
             return;
         }
@@ -237,19 +262,70 @@ public final class MotionCover {
                     return;
                 }
                 if (shared == null) return;
+                sSharedPath = shared;
+                syncFullTargets(ctx);
+            });
+        });
+    }
+
+    private static void syncFullTargets(Context ctx) {
+        if (sPlayingFile == null || sPlayingCard || sSharedPath == null) return;
+        float bias = Settings.BIAS.get();
+        boolean biasChanged = Float.isNaN(sSentBias) || bias != sSentBias;
+        boolean wantWp = !Main.sVideoWallpaper && Settings.MOTION.on();
+        boolean wantLockCompat = Main.sVideoWallpaper && HyperPosterCompat.isCompatEnabled()
+                && Settings.MOTION.on();
+        boolean wantCompat = (HyperLightCompat.enabled() && Settings.MOTION_SHADE.on())
+                || wantLockCompat;
+
+        // Record the shared path for LockShade/HyperLightCompat; zero resources are
+        // allocated unless the unlocked lockscreen shade actually requests playback.
+        if (wantCompat) {
+            if (!sCompatActive) {
+                CompatVideo.setSource(ctx, sSharedPath, bias);
+                sCompatActive = true;
+            } else if (biasChanged) {
+                CompatVideo.setBias(bias);
+            }
+        } else if (sCompatActive) {
+            CompatVideo.setSource(null, null, Float.isNaN(sSentBias) ? 0.25f : sSentBias);
+            sCompatActive = false;
+        }
+
+        if (wantWp) {
+            if (!sWallpaperActive) {
                 Intent i = new Intent("com.os4.musiccover.WPROBE");
                 i.setPackage("com.miui.miwallpaper");
                 i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
                 i.putExtra("op", "vidtex");
-                i.putExtra("path", shared);
+                i.putExtra("path", sSharedPath);
                 // The still's band position, sent rather than read back over there: a cover
                 // composed here (the JPEG route - the island's expand takes it) leaves no source
                 // file, and the video fell back to 0.25 and sat higher than the still.
-                i.putExtra("bias", Settings.BIAS.get());
-                sSentBias = Settings.BIAS.get();
+                i.putExtra("bias", bias);
                 ProbeGuard.send(ctx, i);
-            });
-        });
+                sWallpaperActive = true;
+            } else if (biasChanged) {
+                Intent i = new Intent("com.os4.musiccover.WPROBE");
+                i.setPackage("com.miui.miwallpaper");
+                i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                i.putExtra("op", "vidbias");
+                i.putExtra("bias", bias);
+                ProbeGuard.send(ctx, i);
+            }
+        } else if (sWallpaperActive) {
+            Intent i = new Intent("com.os4.musiccover.WPROBE");
+            i.setPackage("com.miui.miwallpaper");
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra("op", "vidtex");
+            i.putExtra("on", false);
+            ProbeGuard.send(ctx, i);
+            sWallpaperActive = false;
+        }
+
+        if (wantWp || wantCompat) {
+            sSentBias = bias;
+        }
     }
 
     private static void stopVideo(String why) {
@@ -260,14 +336,21 @@ public final class MotionCover {
         if (card) {
             CardVideo.unload(why);
         } else {
+            sSharedPath = null;
+            if (sCompatActive || CompatVideo.hasSource()) {
+                CompatVideo.setSource(null, null, Float.isNaN(sSentBias) ? 0.25f : sSentBias);
+            }
+            sCompatActive = false;
             Context ctx = Main.sAppCtx;
-            if (ctx == null) return;
-            Intent i = new Intent("com.os4.musiccover.WPROBE");
-            i.setPackage("com.miui.miwallpaper");
-            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            i.putExtra("op", "vidtex");
-            i.putExtra("on", false);
-            ProbeGuard.send(ctx, i);
+            if (sWallpaperActive && ctx != null && !Main.sVideoWallpaper) {
+                Intent i = new Intent("com.os4.musiccover.WPROBE");
+                i.setPackage("com.miui.miwallpaper");
+                i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                i.putExtra("op", "vidtex");
+                i.putExtra("on", false);
+                ProbeGuard.send(ctx, i);
+            }
+            sWallpaperActive = false;
         }
     }
 
@@ -348,7 +431,25 @@ public final class MotionCover {
     private static java.util.List<String> readIndex(Context ctx) {
         java.util.List<String> out = new java.util.ArrayList<>();
         File f = new File(dir(ctx), INDEX);
-        if (!f.isFile()) return out;
+        if (!f.isFile()) {
+            // Migrate positive cached videos from v2 while dropping stale "none"/"fail" entries.
+            File prev = new File(dir(ctx), PREV_INDEX);
+            if (!prev.isFile()) return out;
+            try {
+                for (String l : new String(java.nio.file.Files.readAllBytes(prev.toPath()), "UTF-8")
+                        .split("\n")) {
+                    String[] p = l.split("\t");
+                    if (p.length == 3 && p[1].startsWith("v:")) out.add(l);
+                }
+                File tmp = new File(dir(ctx), INDEX + ".tmp");
+                try (java.io.FileOutputStream os = new java.io.FileOutputStream(tmp)) {
+                    os.write(String.join("\n", out).getBytes("UTF-8"));
+                }
+                tmp.renameTo(f);
+            } catch (Throwable ignored) {
+            }
+            return out;
+        }
         try {
             for (String l : new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8")
                     .split("\n")) {
@@ -462,6 +563,7 @@ public final class MotionCover {
             } catch (Throwable ignored) {
             }
         }
+        CompatVideo.retire();
         ConnectivityManager cm = sNetMgr;
         ConnectivityManager.NetworkCallback cb = sNetCb;
         sNetMgr = null;
@@ -498,7 +600,7 @@ public final class MotionCover {
                             && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
                     boolean was = sWasUnmetered;
                     sWasUnmetered = now;
-                    if (!now || was || !Settings.MOTION.on() || sWantKey.isEmpty() || sPlayingFile != null
+                    if (!now || was || !anyEnabled(sWantCard) || sWantKey.isEmpty() || sPlayingFile != null
                             || !Main.sCoverMode) {
                         return;
                     }
@@ -522,7 +624,7 @@ public final class MotionCover {
 
     /** The cover on screen, asked again if it has no video. Main thread. */
     public static void retry() {
-        if (!Settings.MOTION.on() || sWantKey.isEmpty() || sPlayingFile != null || !Main.sCoverMode) return;
+        if (!anyEnabled(sWantCard) || sWantKey.isEmpty() || sPlayingFile != null || !Main.sCoverMode) return;
         sWantKey = "";
         onCover(sWantCard);
     }
@@ -550,7 +652,8 @@ public final class MotionCover {
 
     /** For `op motion`. */
     public static String describe() {
-        return "enabled=" + Settings.MOTION.on() + " want=" + sWantKey + " playing=" + sPlayingFile
+        return "lock=" + Settings.MOTION.on() + " shade=" + Settings.MOTION_SHADE.on()
+                + " want=" + sWantKey + " playing=" + sPlayingFile
                 + (sPlayingFile == null ? "" : (sPlayingCard ? " (card)" : " (wallpaper)"))
                 + " last=" + sLast;
     }

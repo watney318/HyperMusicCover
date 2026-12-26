@@ -29,12 +29,49 @@ public final class LockShadeState {
     public static final float DISMISS_CURTAIN_FULL_PROGRESS = 0.94f;
     /** Progress threshold below 1.0 where wallpaper finishes fading out during upward dismiss. */
     public static final float DISMISS_WALLPAPER_FADE_END_PROGRESS = 0.75f;
+    /** Travel span over which an interrupted/caught wallpaper fades back out when moving upward. */
+    public static final float CATCH_WALLPAPER_FADE_SPAN = 0.25f;
     /** Max duration (seconds) for wallpaper fade-out during autonomous SETTLING_CLOSE. */
     public static final float SETTLE_CLOSE_WALLPAPER_MAX_SEC = 0.12f;
     /** Fraction of the close settle duration allocated to fading out the wallpaper. */
     public static final float SETTLE_CLOSE_WALLPAPER_DURATION_RATIO = 0.40f;
+    /** Standard Android smallest-width threshold (dp) distinguishing tablet/unfolded layouts from phones. */
+    public static final int TABLET_SMALLEST_WIDTH_DP = 600;
 
     private LockShadeState() {}
+
+    /**
+     * Parses {@code ro.build.characteristics} (comma-separated tokens) for the {@code tablet} trait.
+     */
+    public static boolean hasTabletCharacteristic(String characteristics) {
+        if (characteristics == null || characteristics.isEmpty()) return false;
+        String[] parts = characteristics.split(",");
+        for (String part : parts) {
+            if ("tablet".equalsIgnoreCase(part.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Distinguishes tablet / large-screen form factors (Xiaomi Pad or unfolded foldables with
+     * {@code sw >= 600dp}) from phone screens.
+     */
+    public static boolean isTabletFormFactor(boolean systemTabletFlag, int smallestScreenWidthDp) {
+        if (systemTabletFlag) return true;
+        return smallestScreenWidthDp >= TABLET_SMALLEST_WIDTH_DP;
+    }
+
+    /**
+     * Pure policy check: blocks built-in LockShade on phones in landscape orientation so the
+     * native unlocked notification shade opens instead, while keeping a reserved config flag
+     * ({@link LockShadeConfig#phoneLandscapeEnabled}) to re-enable it in the future.
+     */
+    public static boolean shouldBlockForPhoneLandscape(
+            boolean phoneLandscapeEnabled, boolean isLandscape, boolean isTablet) {
+        return !phoneLandscapeEnabled && isLandscape && !isTablet;
+    }
 
     public static boolean isActive(int state) {
         return state != IDLE && state != ARMED;
@@ -47,6 +84,69 @@ public final class LockShadeState {
     /** True only while the main settle spring is driving the shade autonomously (never during drag). */
     public static boolean isSettling(int state) {
         return state == SETTLING_OPEN || state == SETTLING_CLOSE;
+    }
+
+    /**
+     * Pure policy check: whether stock unlocked Notification Center expand/appear/stretch/blur
+     * animators should be suppressed because built-in LockShade owns the unlocked shade.
+     */
+    public static boolean shouldSuppressStockPanelAnim(
+            boolean restoringHost,
+            boolean spoofingKeyguard,
+            boolean realKeyguardLocked,
+            boolean bouncerShown,
+            boolean ccAppearing,
+            boolean ccSwitching) {
+        return !restoringHost
+                && spoofingKeyguard
+                && !realKeyguardLocked
+                && !bouncerShown
+                && (!ccAppearing || ccSwitching);
+    }
+
+    /**
+     * Pure policy check: whether stock NSSL entry transitions (top-padding animation,
+     * Folme scroll-to-default, num-state fade-in) should snap immediately instead of playing
+     * while LockShade is sliding in or out. Once {@link #OPEN}, interactive user scrolling,
+     * group expansion, swipe-dismiss, and tap-to-expand keep their native animations.
+     */
+    public static boolean shouldSuppressStockStackEntryAnim(
+            int state,
+            boolean spoofingKeyguard,
+            boolean realKeyguardLocked,
+            boolean bouncerShown) {
+        if (!spoofingKeyguard || realKeyguardLocked || bouncerShown) return false;
+        return state == PULLING || state == SETTLING_OPEN || state == SETTLING_CLOSE;
+    }
+
+    /**
+     * Pure policy check: whether LockShade should auto-exit when Control Center begins appearing.
+     * In top-right pull-down mode (lockscreen-like overlay), Control Center overlays above
+     * LockShade without dismissing it, so swiping up to close Control Center returns to LockShade.
+     */
+    public static boolean shouldExitLockShadeOnControlCenter(
+            boolean topRightCcPullMode, boolean ccSwitching, boolean ccAppearing) {
+        if (topRightCcPullMode) return false;
+        return !ccSwitching && ccAppearing;
+    }
+
+    /**
+     * Pure policy check: whether {@code ShadeSwitchControllerImpl$notification$1#setTriggerAppeared}
+     * should snap without Folme animation when LockShade updates switch state outside an active
+     * horizontal Control Center switch.
+     */
+    public static boolean shouldSuppressSwitchTriggerAnim(
+            boolean active, boolean ccSwitching, boolean nativeSwitchDragging) {
+        return active && !ccSwitching && !nativeSwitchDragging;
+    }
+
+    /**
+     * Pure policy check: heavy periodic PreDraw maintenance (scrim sweeps, OEM panel drift checks,
+     * dismiss/num-state re-hiding, bottom-bar dirty polling) only needs to run once settled
+     * {@link #OPEN}, keeping 120Hz pull/settle/dismiss frames free of reflection spikes.
+     */
+    public static boolean shouldRunHeavyPreDrawMaintenance(int state) {
+        return state == OPEN;
     }
 
     /**
@@ -391,6 +491,30 @@ public final class LockShadeState {
     }
 
     /**
+     * Finger- and close-spring-coupled reverse wallpaper fade-out anchored to an interrupted
+     * mid-flight point ({@code anchorProgress}, {@code anchorAlpha}): equals {@code anchorAlpha}
+     * at and above {@code anchorProgress} (zero jump on catch or recoil) and fades smoothly to
+     * {@code 0f} within {@link #CATCH_WALLPAPER_FADE_SPAN} of upward travel (or by {@code 0f}).
+     */
+    public static float catchReverseFadeAlpha(
+            float progress, float anchorProgress, float anchorAlpha) {
+        float startA = clamp01(anchorAlpha);
+        if (startA <= 0.001f) {
+            return 0f;
+        }
+        float anchorP = clamp01(anchorProgress);
+        if (anchorP <= 0.001f) {
+            return 0f;
+        }
+        float p = clamp01(progress);
+        if (p >= anchorP) {
+            return startA;
+        }
+        float fadeEnd = Math.max(0f, anchorP - CATCH_WALLPAPER_FADE_SPAN);
+        return startA * smoothstep(fadeEnd, anchorP, p);
+    }
+
+    /**
      * Computes the shortened fade-out duration for wallpaper during {@link #SETTLING_CLOSE},
      * capped at {@link #SETTLE_CLOSE_WALLPAPER_MAX_SEC}.
      */
@@ -505,10 +629,57 @@ public final class LockShadeState {
      * {@link #DISMISSING} or {@link #PULLING} drags so InputFlinger never drops an active gesture.
      */
     public static boolean shouldReleaseTouchableOnDismiss(int state, float progress, float target) {
+        return shouldReleaseTouchableOnDismiss(state, progress, target, false);
+    }
+
+    /**
+     * Same as {@link #shouldReleaseTouchableOnDismiss(int, float, float)}, but never releases
+     * the touchable region to empty while the real system keyguard is locked.
+     */
+    public static boolean shouldReleaseTouchableOnDismiss(
+            int state, float progress, float target, boolean realKeyguardLocked) {
+        if (realKeyguardLocked) return false;
         if (state == IDLE || state == ARMED) return true;
         return state == SETTLING_CLOSE
                 && target <= 0f
                 && progress <= SETTLE_CLOSE_RELEASE_TOUCH_PROGRESS;
+    }
+
+    /**
+     * Pure guard deciding whether {@code LockTaps} / window touch dispatch may route events to
+     * built-in LockShade. Always returns {@code false} while the real keyguard is locked.
+     */
+    public static boolean shouldAllowLockShadeTouchIntercept(
+            boolean realKeyguardLocked,
+            boolean builtInActive,
+            boolean pullOrArmed,
+            boolean topRightCcPulling,
+            boolean nativeSwitchDragging) {
+        if (realKeyguardLocked) return false;
+        return builtInActive || pullOrArmed || topRightCcPulling || nativeSwitchDragging;
+    }
+
+    /**
+     * Pure guard deciding whether any LockShade session or residual touch/window state still
+     * requires teardown on screen-off, keyguard entry, or wake-to-keyguard.
+     */
+    public static boolean needsKeyguardCleanup(
+            int state,
+            boolean spoofingKeyguard,
+            boolean savedValid,
+            boolean pullCapturing,
+            boolean topRightCcPulling,
+            boolean nativeSwitchDragging,
+            boolean insetsOverrideActive,
+            boolean forcePluginOpenApplied) {
+        return state != IDLE
+                || spoofingKeyguard
+                || savedValid
+                || pullCapturing
+                || topRightCcPulling
+                || nativeSwitchDragging
+                || insetsOverrideActive
+                || forcePluginOpenApplied;
     }
 
     public static String stateName(int state) {

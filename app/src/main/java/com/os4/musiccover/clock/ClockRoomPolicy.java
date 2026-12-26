@@ -24,4 +24,14 @@ public final class ClockRoomPolicy {
         float available = contentTop == Float.MAX_VALUE ? unobstructedY : contentTop;
         return Float.isFinite(available) ? Math.max(requested, available) : requested;
     }
+
+    /**
+     * Bypasses {@link ClockRoom}'s 300ms row-switch ease during empty-stack resets, immediate
+     * LockShade entry snaps, and active user drag/fling scrolling so the clock tracks the finger
+     * 1:1 without exponential smoothing lag or Folme reassert contention.
+     */
+    public static boolean shouldBypassRoomEase(
+            boolean unobstructed, boolean snapEntry, boolean interactiveScroll) {
+        return unobstructed || snapEntry || interactiveScroll;
+    }
 }

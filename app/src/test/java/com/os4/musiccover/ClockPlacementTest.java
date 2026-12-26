@@ -32,4 +32,16 @@ public class ClockPlacementTest {
         assertEquals(0.5f, ClockPlacement.progress(1f, 0f, 0.5f, 0f), 0f);
         assertEquals(0f, ClockPlacement.progress(1f, 0f, 1f, 0f), 0f);
     }
+
+    @Test public void coverPushUpShiftMovesClockOffScreenWithoutSafeLineClamp() {
+        // Below clock bottom: no push.
+        assertEquals(0f, ClockPlacement.coverPushUpShift(500f, 600f), 0.001f);
+        assertEquals(0f, ClockPlacement.coverPushUpShift(500f, 500f), 0.001f);
+        // Touching and pushing upward: exact overflow with no cap so it can exit the top edge.
+        assertEquals(80f, ClockPlacement.coverPushUpShift(500f, 420f), 0.001f);
+        assertEquals(550f, ClockPlacement.coverPushUpShift(500f, -50f), 0.001f);
+        // Non-finite inputs never push.
+        assertEquals(0f, ClockPlacement.coverPushUpShift(500f, Float.NaN), 0.001f);
+        assertEquals(0f, ClockPlacement.coverPushUpShift(Float.NaN, 400f), 0.001f);
+    }
 }

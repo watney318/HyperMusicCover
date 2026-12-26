@@ -27,7 +27,7 @@ public final class LockShadeConfig {
     public static final LockShadeConfig DEFAULT = new LockShadeConfig(
             false,
             1.2f,
-            50,
+            0,
             MATERIAL_SOFT_GLASS,
             100,
             40,
@@ -36,11 +36,13 @@ public final class LockShadeConfig {
             false,
             0,
             false,
-            true,
+            false,
             STYLE_SOFT_GLASS,
             DEFAULT_CLASSIC_DESKTOP_BLUR,
             DEFAULT_CLASSIC_WALLPAPER_BLUR,
-            DEFAULT_CLASSIC_FADE_END_PERCENT
+            DEFAULT_CLASSIC_FADE_END_PERCENT,
+            false,
+            false
     );
 
     public final boolean coverScaleEnabled;
@@ -59,6 +61,8 @@ public final class LockShadeConfig {
     public final int classicDesktopBlurRadius;
     public final int classicWallpaperBlurRadius;
     public final int classicFadeEndPercent;
+    public final boolean topRightCcPull;
+    public final boolean phoneLandscapeEnabled;
 
     public LockShadeConfig(
             boolean coverScaleEnabled,
@@ -90,7 +94,8 @@ public final class LockShadeConfig {
                 STYLE_SOFT_GLASS,
                 DEFAULT_CLASSIC_DESKTOP_BLUR,
                 DEFAULT_CLASSIC_WALLPAPER_BLUR,
-                DEFAULT_CLASSIC_FADE_END_PERCENT
+                DEFAULT_CLASSIC_FADE_END_PERCENT,
+                false
         );
     }
 
@@ -112,9 +117,91 @@ public final class LockShadeConfig {
             int classicWallpaperBlurRadius,
             int classicFadeEndPercent
     ) {
-        this.coverScaleEnabled = coverScaleEnabled;
+        this(
+                coverScaleEnabled,
+                coverScaleRatio,
+                bgBlurRadius,
+                coverMaterial,
+                coverBlurRadius,
+                coverGlassBlurRadius,
+                coverRefractionRatio,
+                bgSource,
+                bgSplit,
+                bgRev,
+                noSink,
+                clearAll,
+                shadeStyle,
+                classicDesktopBlurRadius,
+                classicWallpaperBlurRadius,
+                classicFadeEndPercent,
+                false
+        );
+    }
+
+    public LockShadeConfig(
+            boolean coverScaleEnabled,
+            float coverScaleRatio,
+            int bgBlurRadius,
+            int coverMaterial,
+            int coverBlurRadius,
+            int coverGlassBlurRadius,
+            float coverRefractionRatio,
+            int bgSource,
+            boolean bgSplit,
+            int bgRev,
+            boolean noSink,
+            boolean clearAll,
+            int shadeStyle,
+            int classicDesktopBlurRadius,
+            int classicWallpaperBlurRadius,
+            int classicFadeEndPercent,
+            boolean topRightCcPull
+    ) {
+        this(
+                coverScaleEnabled,
+                coverScaleRatio,
+                bgBlurRadius,
+                coverMaterial,
+                coverBlurRadius,
+                coverGlassBlurRadius,
+                coverRefractionRatio,
+                bgSource,
+                bgSplit,
+                bgRev,
+                noSink,
+                clearAll,
+                shadeStyle,
+                classicDesktopBlurRadius,
+                classicWallpaperBlurRadius,
+                classicFadeEndPercent,
+                topRightCcPull,
+                false
+        );
+    }
+
+    public LockShadeConfig(
+            boolean coverScaleEnabled,
+            float coverScaleRatio,
+            int bgBlurRadius,
+            int coverMaterial,
+            int coverBlurRadius,
+            int coverGlassBlurRadius,
+            float coverRefractionRatio,
+            int bgSource,
+            boolean bgSplit,
+            int bgRev,
+            boolean noSink,
+            boolean clearAll,
+            int shadeStyle,
+            int classicDesktopBlurRadius,
+            int classicWallpaperBlurRadius,
+            int classicFadeEndPercent,
+            boolean topRightCcPull,
+            boolean phoneLandscapeEnabled
+    ) {
+        this.coverScaleEnabled = false;
         this.coverScaleRatio = clampFloat(coverScaleRatio, 0.0f, 4.0f, 1.2f);
-        this.bgBlurRadius = clampInt(bgBlurRadius, 0, 150);
+        this.bgBlurRadius = 0;
         this.coverMaterial = coverMaterial == MATERIAL_SOFT_GLASS ? MATERIAL_SOFT_GLASS : MATERIAL_BLUR;
         this.coverBlurRadius = clampInt(coverBlurRadius, 0, 150);
         this.coverGlassBlurRadius = clampInt(coverGlassBlurRadius, 0, 160);
@@ -123,11 +210,13 @@ public final class LockShadeConfig {
         this.bgSplit = bgSplit;
         this.bgRev = Math.max(0, bgRev);
         this.noSink = noSink;
-        this.clearAll = clearAll;
+        this.clearAll = false;
         this.shadeStyle = shadeStyle == STYLE_CLASSIC_BLUR ? STYLE_CLASSIC_BLUR : STYLE_SOFT_GLASS;
         this.classicDesktopBlurRadius = clampInt(classicDesktopBlurRadius, 0, 150);
         this.classicWallpaperBlurRadius = clampInt(classicWallpaperBlurRadius, 0, 100);
         this.classicFadeEndPercent = clampInt(classicFadeEndPercent, 30, 100);
+        this.topRightCcPull = topRightCcPull;
+        this.phoneLandscapeEnabled = phoneLandscapeEnabled;
     }
 
     public static LockShadeConfig parse(String raw) {
@@ -152,7 +241,9 @@ public final class LockShadeConfig {
                     obj.optInt("shadeStyle", DEFAULT.shadeStyle),
                     obj.optInt("classicDesktopBlurRadius", DEFAULT.classicDesktopBlurRadius),
                     obj.optInt("classicWallpaperBlurRadius", DEFAULT.classicWallpaperBlurRadius),
-                    obj.optInt("classicFadeEndPercent", DEFAULT.classicFadeEndPercent)
+                    obj.optInt("classicFadeEndPercent", DEFAULT.classicFadeEndPercent),
+                    obj.optBoolean("topRightCcPull", DEFAULT.topRightCcPull),
+                    obj.optBoolean("phoneLandscapeEnabled", DEFAULT.phoneLandscapeEnabled)
             );
         } catch (Throwable ignored) {
             return DEFAULT;
@@ -178,6 +269,8 @@ public final class LockShadeConfig {
             obj.put("classicDesktopBlurRadius", classicDesktopBlurRadius);
             obj.put("classicWallpaperBlurRadius", classicWallpaperBlurRadius);
             obj.put("classicFadeEndPercent", classicFadeEndPercent);
+            obj.put("topRightCcPull", topRightCcPull);
+            obj.put("phoneLandscapeEnabled", phoneLandscapeEnabled);
             return obj.toString().replace('\n', ' ').replace('\r', ' ');
         } catch (Throwable ignored) {
             return "";
@@ -216,7 +309,9 @@ public final class LockShadeConfig {
                 && shadeStyle == that.shadeStyle
                 && classicDesktopBlurRadius == that.classicDesktopBlurRadius
                 && classicWallpaperBlurRadius == that.classicWallpaperBlurRadius
-                && classicFadeEndPercent == that.classicFadeEndPercent;
+                && classicFadeEndPercent == that.classicFadeEndPercent
+                && topRightCcPull == that.topRightCcPull
+                && phoneLandscapeEnabled == that.phoneLandscapeEnabled;
     }
 
     @Override
@@ -224,7 +319,8 @@ public final class LockShadeConfig {
         return Objects.hash(coverScaleEnabled, coverScaleRatio, bgBlurRadius, coverMaterial,
                 coverBlurRadius, coverGlassBlurRadius, coverRefractionRatio, bgSource, bgSplit,
                 bgRev, noSink, clearAll, shadeStyle, classicDesktopBlurRadius,
-                classicWallpaperBlurRadius, classicFadeEndPercent);
+                classicWallpaperBlurRadius, classicFadeEndPercent, topRightCcPull,
+                phoneLandscapeEnabled);
     }
 
     private static int clampInt(int v, int min, int max) {

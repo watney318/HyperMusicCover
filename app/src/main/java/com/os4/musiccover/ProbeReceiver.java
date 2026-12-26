@@ -262,6 +262,7 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
         // Checked live rather than reported from the cached flag: the user can
         // change the wallpaper at any time and that is what breaks the feature.
         out.putBoolean("lockwp", CoverPush.hasLockWallpaper(c));
+        out.putBoolean("hyperposter_active", HyperPosterCompat.detectSuperWallpaperActive(c));
         out.putString("track", MediaCard.sCardKey);
         MediaController mc = Main.sWatched;
         out.putString("player", mc == null ? "" : mc.getPackageName());
@@ -412,6 +413,10 @@ final class ProbeReceiver extends ProbeGuard.Receiver {
             // ImmersiveHost, whose page closing onto the cover waits for this.
             CoverCardLayer.releaseHeld();
             ImmersiveHost.coverShown();
+            if (HyperPosterCompat.isCompatEnabled() && Main.sVideoWallpaper) {
+                com.os4.musiccover.cover.CoverPalette.refreshSoon(50L);
+                com.os4.musiccover.cover.PaletteThrottle.INSTANCE.retriggerSoon(100L);
+            }
         } else if ("blurshown".equals(op)) {
             // From WallpaperProbe: the still cover's frosting is on its way in, and
             // the lyrics held back for it can come in with it.

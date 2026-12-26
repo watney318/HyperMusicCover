@@ -93,6 +93,7 @@ public final class LockShadeWallpaper {
                 if (e != null && e.isSystem) it.remove();
             }
         }
+        com.os4.musiccover.HyperPosterCompat.onSystemWallpaperChanged();
     }
 
     public static void onConfigChanged() {

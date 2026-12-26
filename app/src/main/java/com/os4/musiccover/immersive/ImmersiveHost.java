@@ -1355,6 +1355,25 @@ public final class ImmersiveHost {
     public static void onLockShadeFrame(
             float tx, float ty, float alpha, float backdropAlpha) {
         if (!sShadeActive) return;
+        if (sPrepared.isEmpty() && sEdge == null) {
+            sShadeTx = tx;
+            sShadeTy = ty;
+            sShadeAlpha = alpha;
+            sShadeBackdropAlpha = backdropAlpha;
+            return;
+        }
+        if (Math.abs(sShadeTx - tx) <= 0.01f
+                && Math.abs(sShadeTy - ty) <= 0.01f
+                && Math.abs(sShadeAlpha - alpha) <= 0.0005f
+                && Math.abs(sShadeBackdropAlpha - backdropAlpha) <= 0.0005f
+                && (tx == 0f) == (sShadeTx == 0f)
+                && (ty == 0f) == (sShadeTy == 0f)
+                && (alpha == 0f) == (sShadeAlpha == 0f)
+                && (alpha == 1f) == (sShadeAlpha == 1f)
+                && (backdropAlpha == 0f) == (sShadeBackdropAlpha == 0f)
+                && (backdropAlpha == 1f) == (sShadeBackdropAlpha == 1f)) {
+            return;
+        }
         sShadeTx = tx;
         sShadeTy = ty;
         sShadeAlpha = alpha;

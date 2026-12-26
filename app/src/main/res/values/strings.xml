@@ -13,6 +13,8 @@
     <string name="cover_hd">高清封面增强</string>
     <string name="cover_hd_summary">封面分辨率偏低时，自动从播放器链接或 Apple Music / 网易云获取高清原图并缓存</string>
     <string name="cover_motion">动态封面</string>
+    <string name="cover_motion_lock">锁屏动态封面</string>
+    <string name="cover_motion_shade">通知中心动态封面</string>
     <string name="cover_motion_on_data">使用流量下载</string>
     <string name="cover_transition_blur">壁纸切换模糊过渡</string>
     <string name="cover_transition_blur_summary">原壁纸与音乐封面切换及切歌时叠加柔和模糊，同时作用于锁屏与解锁通知中心</string>
@@ -246,7 +248,7 @@
     <string name="features_cover_title">锁屏音乐封面</string>
     <string name="features_cover_summary">封面、时钟、媒体卡片</string>
     <string name="features_shade_title">通控中心（实验性功能）</string>
-    <string name="features_shade_summary">动态流光、内置锁屏通知中心与兼容</string>
+    <string name="features_shade_summary">动态流光与内置锁屏通知中心</string>
     <string name="features_material_title">材质</string>
     <string name="features_material_summary">柔光玻璃兼容方案与 HyperLight SFG API</string>
     <string name="material_section_mode">柔光玻璃方案（二选一）</string>
@@ -286,21 +288,25 @@
     <string name="shade_mode">生效范围</string>
     <string name="shade_mode_restore">系统默认</string>
     <string name="shade_mode_keep">保持音乐封面</string>
-    <string name="shade_section_compat">第三方模块兼容</string>
-    <string name="shade_hyperlight_compat">兼容 HyperLight 锁屏通知中心</string>
-    <string name="shade_hyperlight_compat_summary">在 HyperLight 开启“通知锁屏一体”后，解锁下拉通知中心时同步音乐封面、时钟、媒体卡、歌词与锁屏超级岛状态（与内置锁屏通知中心互斥）</string>
 
     <string name="shade_section_lockshade">锁屏通知一体化</string>
     <string name="lockshade_enabled">启用内置锁屏通知中心</string>
-    <string name="lockshade_enabled_summary">解锁状态下下拉状态栏（控制中心区域除外）进入锁屏风格通知中心，复用锁屏封面、时钟与超级岛状态（与 HyperLight 兼容开关互斥，切换开关需重启系统界面生效）</string>
+    <string name="lockshade_enabled_summary">解锁状态下下拉状态栏（控制中心区域除外）进入锁屏风格通知中心，复用锁屏封面、时钟与超级岛状态（切换开关需重启系统界面生效）</string>
     <string name="lockshade_customize_entry">锁屏通知中心设置</string>
     <string name="lockshade_customize_summary">样式选择、高斯模糊/柔光玻璃详细参数、自定义壁纸与布局</string>
+
+    <string name="shade_section_hyperposter">HyperPoster 超级壁纸兼容</string>
+    <string name="hyperposter_compat_enabled">启用 HyperPoster 兼容模式</string>
+    <string name="hyperposter_compat_status_checking">正在检测 HyperPoster 超级壁纸状态…</string>
+    <string name="hyperposter_compat_status_active">已检测到 HyperPoster 超级壁纸已启用（已自动开启，可手动切换）</string>
+    <string name="hyperposter_compat_status_inactive">未启用 HyperPoster 超级壁纸（已自动关闭，可手动切换）</string>
+    <string name="hyperposter_compat_status_not_installed">未检测到 HyperPoster 模块安装（已自动关闭）</string>
     <string name="lockshade_page_title">锁屏通知中心</string>
     <string name="lockshade_section_style">通知中心样式</string>
     <string name="lockshade_style_soft_glass">柔光玻璃样式</string>
     <string name="lockshade_style_soft_glass_summary">类似 iOS 27 的圆角液态/柔光玻璃帘幕，支持折射与背景缩放效果</string>
     <string name="lockshade_style_soft_glass_entry">柔光玻璃样式设置</string>
-    <string name="lockshade_style_soft_glass_entry_summary">背景模糊、帘幕材质、布局与操作</string>
+    <string name="lockshade_style_soft_glass_entry_summary">帘幕材质、布局与操作</string>
     <string name="lockshade_style_classic_blur">高斯模糊样式</string>
     <string name="lockshade_style_classic_blur_summary">类似 iOS 18 及以前的无屏幕 R 角高斯模糊遮罩，壁纸固定位置随遮罩展开，遮罩外桌面不淡出</string>
     <string name="lockshade_style_classic_blur_entry">高斯模糊样式设置</string>
@@ -335,10 +341,13 @@
     <string name="lockshade_bg_clear">清除已选图片</string>
     <string name="lockshade_bg_import_failed">图片导入失败，请尝试其他图片</string>
     <string name="lockshade_section_layout">布局与操作</string>
-    <string name="lockshade_no_sink">通知不沉底</string>
-    <string name="lockshade_no_sink_summary">竖屏下优先锚定在时钟下方而不下沉；若当前音乐封面已占用避让位则以封面优先</string>
-    <string name="lockshade_clear_all">显示底部全部清除按钮</string>
-    <string name="lockshade_clear_all_summary">在底部镜像通知计数旁显示一键清除按钮</string>
+    <string name="lockshade_no_sink">通知平铺展开</string>
+    <string name="lockshade_no_sink_summary">优先不堆叠并自底向上平铺通知，时钟随通知高度自适应；通知较多时时钟停在最小状态，兼容超级岛与封面避让</string>
+    <string name="lockshade_section_cc">控制中心切换</string>
+    <string name="lockshade_top_right_cc_pull">右上角下拉控制中心（锁屏同款）</string>
+    <string name="lockshade_top_right_cc_pull_summary">开启后禁用左右横划切换，可在通知中心右上角直接下拉覆盖显示控制中心，上滑关闭控制中心后回到通知中心</string>
+    <string name="lockshade_phone_landscape">手机横屏启用一体化通知中心</string>
+    <string name="lockshade_phone_landscape_summary">关闭时，手机横屏状态下屏蔽一体化通知中心并仅呼出原生样式</string>
 
     <!-- Settings for the lockscreen islands page. -->
     <string name="mini_page_title">锁屏超级岛</string>

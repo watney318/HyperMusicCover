@@ -1,10 +1,8 @@
 package com.os4.musiccover;
 
-import com.os4.musiccover.shade.LockShadeLandscape;
-import com.os4.musiccover.shade.LockShadeLandscape.ClockTransform;
-import com.os4.musiccover.shade.LockShadeLandscape.Metrics;
 import com.os4.musiccover.shade.LockShadeLayout;
-import com.os4.musiccover.shade.LockShadeLayout.LandscapeColumns;
+import com.os4.musiccover.shade.LockShadeNoSink;
+import com.os4.musiccover.shade.LockShadeState;
 
 import org.junit.Test;
 
@@ -15,74 +13,52 @@ import static org.junit.Assert.assertTrue;
 public class LockShadeLayoutTest {
 
     @Test
-    public void adjustNotifY_lockHoldAlwaysWins() {
-        float y = LockShadeLayout.adjustNotifY(900f, true, true, true, false, 620f);
-        assertEquals(900f, y, 0.01f);
-
-        float landscapeHeld = LockShadeLayout.adjustNotifY(900f, true, true, true, true, 620f);
-        assertEquals(900f, landscapeHeld, 0.01f);
+    public void noSink_computeFlatListTargetY_expandsBottomUpAndCapsAtMinClock() {
+        // Few notifications: sits flat from bottom up (2200 - 100 - 600 = 1500 > minClock 620).
+        assertEquals(1500f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 100f, 600f, 620f, 1500f, false, 0f), 0.01f);
+        // Many notifications: clamps at keyguardClockMinHeight (620) before clock scrolls up.
+        assertEquals(620f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 100f, 2000f, 620f, 1000f, false, 0f), 0.01f);
+        // Empty stack: returns bottom (2200 - 100 = 2100).
+        assertEquals(2100f, LockShadeNoSink.computeFlatListTargetY(
+                true, 2200f, 100f, 0f, 620f, 2100f, false, 0f), 0.01f);
     }
 
     @Test
-    public void adjustNotifY_inactiveLeavesSystemYUntouched() {
-        assertEquals(1200f, LockShadeLayout.adjustNotifY(1200f, false, false, true, false, 600f), 0.01f);
-        assertEquals(Float.MAX_VALUE, LockShadeLayout.adjustNotifY(Float.MAX_VALUE, false, false, true, true, 600f), 0.01f);
+    public void noSink_computeFlatListTargetY_preservesDeepScrollOnHandsUpOnly() {
+        // User scrolled deeper into list (300 < minClock 620): HANDS_UP preserves 300.
+        assertEquals(300f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 100f, 2000f, 620f, 300f, true, 0f), 0.01f);
+        // User pulled down slightly (900 > minClock 620): HANDS_UP settles back to flat LIST at 620,
+        // never collapsing into STACK/NUMBER.
+        assertEquals(620f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 100f, 2000f, 620f, 900f, true, 0f), 0.01f);
+        // Non-hands-up state transition resets to minClock rest position even if previously scrolled.
+        assertEquals(620f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 100f, 2000f, 620f, 300f, false, 0f), 0.01f);
     }
 
     @Test
-    public void adjustNotifY_landscapeUnobstructsClock() {
-        float y = LockShadeLayout.adjustNotifY(720f, false, true, true, true, 620f);
-        assertEquals(Float.MAX_VALUE, y, 0.01f);
+    public void noSink_shouldOverrideStackEvent_allowsNumberFoldAndBlocksStackPile() {
+        // Explicit SHOW_NUMBER and HANDS_UP past the fold threshold must pass through natively.
+        assertFalse(LockShadeNoSink.shouldOverrideStackEvent("SHOW_NUMBER", false));
+        assertFalse(LockShadeNoSink.shouldOverrideStackEvent("SHOW_NUMBER", true));
+        assertFalse(LockShadeNoSink.shouldOverrideStackEvent("HANDS_UP", true));
+        // Non-folded HANDS_UP / SHOW_STACK / SHOW_LIST redirect to flat LIST.
+        assertTrue(LockShadeNoSink.shouldOverrideStackEvent("HANDS_UP", false));
+        assertTrue(LockShadeNoSink.shouldOverrideStackEvent("SHOW_STACK", false));
+        assertTrue(LockShadeNoSink.shouldOverrideStackEvent("SHOW_LIST", false));
+        assertTrue(LockShadeNoSink.shouldOverrideStackEvent("CLICK_SHOW_LIST", false));
     }
 
     @Test
-    public void adjustNotifY_portraitNoSinkAnchorsBelowClockWithoutBreakingEmptyState() {
-        // Sunken Y gets pulled up to clock-bottom anchor.
-        assertEquals(620f, LockShadeLayout.adjustNotifY(1450f, false, true, true, false, 620f), 0.01f);
-        // Tighter Y than anchor stays untouched.
-        assertEquals(480f, LockShadeLayout.adjustNotifY(480f, false, true, true, false, 620f), 0.01f);
-        // Empty lockscreen Float.MAX_VALUE stays unobstructed.
-        assertEquals(Float.MAX_VALUE, LockShadeLayout.adjustNotifY(Float.MAX_VALUE, false, true, true, false, 620f), 0.01f);
-        // Disabled no_sink passes requested Y through unchanged.
-        assertEquals(1450f, LockShadeLayout.adjustNotifY(1450f, false, true, false, false, 620f), 0.01f);
-    }
-
-    @Test
-    public void computeLandscapeColumns_ltrAndRtlRespectCutouts() {
-        LandscapeColumns ltr = LockShadeLayout.computeLandscapeColumns(
-                2400, 1080, 120, 48, 40, 64, 60, false);
-        // Usable width = 2400 - 120 - 40 = 2240; minus 60 gutter -> 1090 per column.
-        assertEquals(120, ltr.clockColumn.left);
-        assertEquals(1090, ltr.clockColumn.width());
-        assertEquals(120 + 1090 + 60, ltr.notifColumn.left);
-        assertEquals(1090, ltr.notifColumn.width());
-        assertEquals(48, ltr.clockColumn.top);
-        assertEquals(1080 - 64, ltr.notifColumn.bottom);
-
-        LandscapeColumns rtl = LockShadeLayout.computeLandscapeColumns(
-                2400, 1080, 120, 48, 40, 64, 60, true);
-        assertEquals(ltr.notifColumn.left, rtl.clockColumn.left);
-        assertEquals(ltr.clockColumn.left, rtl.notifColumn.left);
-    }
-
-    @Test
-    public void computeLandscapeColumns_clampsDegenerateSizesSafely() {
-        LandscapeColumns zero = LockShadeLayout.computeLandscapeColumns(
-                0, 0, 100, 100, 100, 100, 48, false);
-        assertEquals(0, zero.clockColumn.width());
-        assertEquals(0, zero.notifColumn.width());
-        assertEquals(0, zero.clockColumn.height());
+    public void landscapeDualColumnIsDisabled() {
+        assertFalse(LockShadeLayout.isLandscapeDualColumn());
     }
 
     @Test
     public void bottomBarVisibilityAndHitTestGates() {
-        assertFalse(LockShadeLayout.shouldShowClearAll(false, true, 1f, 3, true));
-        assertFalse(LockShadeLayout.shouldShowClearAll(true, false, 1f, 3, true));
-        assertFalse(LockShadeLayout.shouldShowClearAll(true, true, 0.2f, 3, true));
-        assertFalse(LockShadeLayout.shouldShowClearAll(true, true, 1f, 0, true));
-        assertFalse(LockShadeLayout.shouldShowClearAll(true, true, 1f, 2, false));
-        assertTrue(LockShadeLayout.shouldShowClearAll(true, true, 0.8f, 2, true));
-
         assertFalse(LockShadeLayout.shouldShowCountBar(true, 0.2f, true));
         assertFalse(LockShadeLayout.shouldShowCountBar(true, 1f, false));
         assertTrue(LockShadeLayout.shouldShowCountBar(true, 1f, true));
@@ -93,62 +69,35 @@ public class LockShadeLayoutTest {
     }
 
     @Test
-    public void shouldMirrorZen_omitsZenWhenDateStatusActiveOrZeroWidth() {
-        assertTrue(LockShadeLayout.shouldMirrorZen(false, 84, true));
-        assertFalse(LockShadeLayout.shouldMirrorZen(true, 84, true));
-        assertFalse(LockShadeLayout.shouldMirrorZen(false, 0, true));
-        assertFalse(LockShadeLayout.shouldMirrorZen(false, 84, false));
+    public void resolveEffectiveZenEnabled_rejectsFalsePositiveWhenOemChildAlwaysVisible() {
+        // DND off on HyperOS: global zen_mode=0, OEM isZenModeEnabled=false, zen_view INVISIBLE/alpha=0.
+        assertFalse(LockShadeLayout.resolveEffectiveZenEnabled(Boolean.FALSE, Boolean.FALSE, false, 0f));
+        // Even if OEM view state lags behind after turning DND off, global zen_mode=0 forces false.
+        assertFalse(LockShadeLayout.resolveEffectiveZenEnabled(Boolean.TRUE, Boolean.FALSE, true, 0.99f));
+        // Normal HyperOS DND on: both OEM field and global setting agree.
+        assertTrue(LockShadeLayout.resolveEffectiveZenEnabled(Boolean.TRUE, Boolean.TRUE, true, 0.99f));
+        // Immediate flip on before post() reveals zen_view: OEM field is already true.
+        assertTrue(LockShadeLayout.resolveEffectiveZenEnabled(Boolean.TRUE, Boolean.TRUE, false, 0f));
+        // OEM field false overrides even when global setting is unreadable.
+        assertFalse(LockShadeLayout.resolveEffectiveZenEnabled(Boolean.FALSE, null, true, 0.99f));
+        // Fallback ROM without isZenModeEnabled field: requires outer zen_view visible & opaque.
+        assertFalse(LockShadeLayout.resolveEffectiveZenEnabled(null, Boolean.TRUE, false, 0f));
+        assertFalse(LockShadeLayout.resolveEffectiveZenEnabled(null, Boolean.TRUE, true, 0f));
+        assertTrue(LockShadeLayout.resolveEffectiveZenEnabled(null, Boolean.TRUE, true, 0.99f));
+        assertTrue(LockShadeLayout.resolveEffectiveZenEnabled(null, null, true, 0.99f));
+        assertFalse(LockShadeLayout.resolveEffectiveZenEnabled(null, null, false, 0f));
     }
 
     @Test
-    public void landscapeMetricsClockTransformAndScrollRangeMatchHyperLightMath() {
-        Metrics ltr = LockShadeLandscape.computeMetrics(
-                2400, 1080, 120, 48, 40, 64, 96, 3.0f, 0, 180, false);
-        // usableW = 2400 - 120 - 40 = 2240; midX = 120 + 1120 = 1240
-        assertEquals(1080, ltr.portraitWidth);
-        assertEquals(2400, ltr.portraitHeight);
-        assertEquals(1240, ltr.midX);
-        assertEquals(120, ltr.clockLeft);
-        assertEquals(1240, ltr.clockRight);
-        assertEquals(1240, ltr.notifLeft);
-        assertEquals(2360, ltr.notifRight);
-        assertEquals(96, ltr.notifTop);
-        // barReserve = 8*3 + max(40*3, 16*3 + 180) = 24 + 228 = 252
-        assertEquals(252, ltr.barZoneHeight);
-        assertEquals((1080 - 64) - 252, ltr.notifBottom);
-
-        Metrics rtl = LockShadeLandscape.computeMetrics(
-                2400, 1080, 120, 48, 40, 64, 96, 3.0f, 300, 180, true);
-        assertEquals(ltr.notifLeft, rtl.clockLeft);
-        assertEquals(ltr.notifRight, rtl.clockRight);
-        assertEquals(ltr.clockLeft, rtl.notifLeft);
-        assertEquals(ltr.clockRight, rtl.notifRight);
-        assertEquals(300, rtl.barZoneHeight);
-
-        Metrics zero = LockShadeLandscape.computeMetrics(
-                0, 0, 100, 100, 100, 100, 0, 3.0f, 0, 0, false);
-        assertEquals(0, zero.width);
-        assertEquals(0, zero.height);
-
-        // Clock ink bounds inside column keep 1.0 scale and center exact ink box in column center
-        ClockTransform fit = LockShadeLandscape.computeClockTransform(
-                100f, 200f, 500f, 400f,
-                120, 48, 1240, 1016,
-                40, 20);
-        assertEquals(1.0f, fit.scale, 1e-4f);
-        assertEquals(680f - (40f + 300f), fit.translationX, 1e-4f);
-        assertEquals(532f - (20f + 300f), fit.translationY, 1e-4f);
-
-        // Oversized ink scales down proportionally to fit column
-        ClockTransform shrunk = LockShadeLandscape.computeClockTransform(
-                0f, 0f, 2240f, 500f,
-                120, 48, 1240, 1016,
-                0, 0);
-        assertEquals(1120f / 2240f, shrunk.scale, 1e-4f);
-
-        // Scroll range formula: max(0, (contentH - topPad) - bottomPad - (stackingBottom - notifTop))
-        assertEquals(420, LockShadeLandscape.computeLandscapeScrollRange(1500, 96f, 24, 1056f, 96f));
-        assertEquals(0, LockShadeLandscape.computeLandscapeScrollRange(600, 96f, 24, 1056f, 96f));
+    public void shouldMirrorZen_requiresActualZenEnabledAndNotHandledByDateStatus() {
+        // Real DND on + DateStatus not handling it + zen text visible -> mirror at bottom.
+        assertTrue(LockShadeLayout.shouldMirrorZen(false, true, true));
+        // DateStatus already draws DND next to clock date -> never duplicate at bottom.
+        assertFalse(LockShadeLayout.shouldMirrorZen(true, true, true));
+        // DND off -> never show even when DateStatus is inactive and child zen_text is VISIBLE.
+        assertFalse(LockShadeLayout.shouldMirrorZen(false, false, true));
+        // Missing/invisible zen text -> never show.
+        assertFalse(LockShadeLayout.shouldMirrorZen(false, true, false));
     }
 
     @Test
@@ -232,5 +181,76 @@ public class LockShadeLayoutTest {
         assertEquals(safe, LockShadeLayout.computePortraitBottomBarMargin(safe, rootH, false, 420));
         assertEquals(safe, LockShadeLayout.computePortraitBottomBarMargin(safe, rootH, true, 40));
         assertEquals(safe, LockShadeLayout.computePortraitBottomBarMargin(safe, rootH, true, 2000));
+    }
+
+    @Test
+    public void bottomBarDirtyPollingSkipsTranslatingStatesAndTracksRootRelativeOffset() {
+        assertTrue(LockShadeLayout.shouldPollBottomBarDirty(
+                com.os4.musiccover.shade.LockShadeState.OPEN, false));
+        assertFalse(LockShadeLayout.shouldPollBottomBarDirty(
+                com.os4.musiccover.shade.LockShadeState.OPEN, true));
+        assertFalse(LockShadeLayout.shouldPollBottomBarDirty(
+                com.os4.musiccover.shade.LockShadeState.PULLING, false));
+        assertFalse(LockShadeLayout.shouldPollBottomBarDirty(
+                com.os4.musiccover.shade.LockShadeState.SETTLING_OPEN, false));
+        assertFalse(LockShadeLayout.shouldPollBottomBarDirty(
+                com.os4.musiccover.shade.LockShadeState.DISMISSING, false));
+        assertFalse(LockShadeLayout.shouldPollBottomBarDirty(
+                com.os4.musiccover.shade.LockShadeState.SETTLING_CLOSE, false));
+
+        // Root translating vertically by -500px shifts both rootTop and oemTop equally, keeping relative offset constant.
+        int restMargin = LockShadeLayout.computeRelativeOemBottomOffset(0, 2670, 2200, 60);
+        int translatedMargin = LockShadeLayout.computeRelativeOemBottomOffset(-500, 2670, 1700, 60);
+        assertEquals(410, restMargin);
+        assertEquals(restMargin, translatedMargin);
+        assertEquals(Integer.MIN_VALUE, LockShadeLayout.computeRelativeOemBottomOffset(0, 0, 2200, 60));
+        assertEquals(Integer.MIN_VALUE, LockShadeLayout.computeRelativeOemBottomOffset(0, 2670, 2200, 0));
+    }
+
+    @Test
+    public void noSink_compensatesSuppressedMediaHeaderForSuperIsland() {
+        // Only treat MiuiMediaHeaderView as suppressed when flat-list is active, view is not VISIBLE, and island hides it.
+        assertTrue(LockShadeNoSink.isSuppressedMediaHeaderState(true, true, android.view.View.INVISIBLE, true));
+        assertTrue(LockShadeNoSink.isSuppressedMediaHeaderState(true, true, android.view.View.GONE, true));
+        assertFalse(LockShadeNoSink.isSuppressedMediaHeaderState(true, true, android.view.View.VISIBLE, true));
+        assertFalse(LockShadeNoSink.isSuppressedMediaHeaderState(true, true, android.view.View.INVISIBLE, false));
+        assertFalse(LockShadeNoSink.isSuppressedMediaHeaderState(false, true, android.view.View.INVISIBLE, true));
+        assertFalse(LockShadeNoSink.isSuppressedMediaHeaderState(true, false, android.view.View.INVISIBLE, true));
+
+        // Few visible normal notifs (400px) + suppressed media header (438px) => notifsHeight=838px.
+        // First visible row sits at 2200 - 400 = 1800; child 0 (invisible header) sits at 1800 - 438 = 1362.
+        assertEquals(1362f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 0f, 838f, 600f, 1362f, false, 438f), 0.01f);
+
+        // Many visible normal notifs (1800px) + suppressed media header (438px) => notifsHeight=2238px.
+        // First visible row caps at minClock (600); child 0 (invisible header) shifts to 600 - 438 = 162.
+        assertEquals(162f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 0f, 2238f, 600f, 500f, false, 438f), 0.01f);
+
+        // Only suppressed media header present (0 visible normal notifs): sits at bottom - suppressed.
+        assertEquals(1762f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2200f, 0f, 438f, 600f, 1762f, false, 438f), 0.01f);
+    }
+
+    @Test
+    public void noSink_anchorsExpandedMediaCardAtPreviousVisualTopAndPushesRowsDown() {
+        // Many notifs: pre-expand visual top was minClock (749). Expanding Super Island keeps top
+        // at 749 (clock unchanged) instead of leaving card at 168 above the clock.
+        assertEquals(749f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2257f, 18f, 2747f, 749f, 168f, false, 0f, 557f, 749f), 0.01f);
+
+        // Few notifs (750px): pre-expand visual top was 1489. Expanding Super Island keeps card
+        // at 1489 (clock unchanged) and pushes ordinary notifications downward.
+        assertEquals(1489f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2257f, 18f, 1307f, 749f, 908f, false, 0f, 557f, 1489f), 0.01f);
+
+        // Very short single notif (234px): pre-expand visual top was 2005, but bottom - focusH = 1682.
+        // Clamp to 1682 so the expanded music card itself stays above the bottom edge (ownScrollY >= 0).
+        assertEquals(1682f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2257f, 18f, 791f, 749f, 1424f, false, 0f, 557f, 2005f), 0.01f);
+
+        // User scrolling deeper into the list while expanded is still preserved on HANDS_UP.
+        assertEquals(1100f, LockShadeNoSink.computeFlatListTargetY(
+                false, 2257f, 18f, 1307f, 749f, 1100f, true, 0f, 557f, 1489f), 0.01f);
     }
 }

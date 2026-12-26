@@ -6,6 +6,7 @@ import com.os4.musiccover.shade.LockShadeMaterial;
 import com.os4.musiccover.shade.LockShadeReflection;
 import com.os4.musiccover.shade.LockShadeSpring;
 import com.os4.musiccover.shade.LockShadeState;
+import com.os4.musiccover.shade.LockShadeTouch;
 
 import org.junit.Test;
 
@@ -27,16 +28,18 @@ public class LockShadeCoreTest {
         LockShadeConfig def = LockShadeConfig.parse("");
         assertEquals(LockShadeConfig.DEFAULT, def);
         assertFalse(def.coverScaleEnabled);
+        assertEquals(0, def.bgBlurRadius);
+        assertFalse(def.clearAll);
         assertTrue(def.usesSoftGlass());
 
         String raw = "{\"coverScaleEnabled\":true,\"coverScaleRatio\":5.0,"
                 + "\"bgBlurRadius\":250,\"coverMaterial\":0,\"coverBlurRadius\":-10,"
                 + "\"coverGlassBlurRadius\":140,\"coverRefractionRatio\":5.5,"
-                + "\"bgSource\":1,\"bgSplit\":true,\"bgRev\":7,\"noSink\":true,\"clearAll\":false}";
+                + "\"bgSource\":1,\"bgSplit\":true,\"bgRev\":7,\"noSink\":true,\"clearAll\":true}";
         LockShadeConfig parsed = LockShadeConfig.parse(raw);
-        assertTrue(parsed.coverScaleEnabled);
+        assertFalse(parsed.coverScaleEnabled);
         assertEquals(4.0f, parsed.coverScaleRatio, 1e-4f);
-        assertEquals(150, parsed.bgBlurRadius);
+        assertEquals(0, parsed.bgBlurRadius);
         assertFalse(parsed.usesSoftGlass());
         assertEquals(0, parsed.coverBlurRadius);
         assertEquals(140, parsed.coverGlassBlurRadius);
@@ -50,7 +53,7 @@ public class LockShadeCoreTest {
         assertTrue(parsed.bgSplit);
         assertEquals(7, parsed.bgRev);
         assertTrue(parsed.noSink);
-        assertTrue(!parsed.clearAll);
+        assertFalse(parsed.clearAll);
 
         String json = parsed.toJson();
         assertFalse(json.contains("\n"));
@@ -148,9 +151,10 @@ public class LockShadeCoreTest {
         assertEquals(1.0f, LockShadeState.coverUnderlayerScale(0.5f, LockShadeConfig.DEFAULT), 1e-4f);
         assertEquals(0.0f, LockShadeState.blurScaleRatio(1.0f, LockShadeConfig.DEFAULT), 1e-4f);
         LockShadeConfig zoomCfg = LockShadeConfig.parse("{\"coverScaleEnabled\":true,\"coverScaleRatio\":1.2}");
+        assertFalse(zoomCfg.coverScaleEnabled);
         assertEquals(1.0f, LockShadeState.coverUnderlayerScale(0.5f, zoomCfg), 1e-4f);
-        assertEquals(0.09f, LockShadeState.blurScaleRatio(1.0f, zoomCfg), 1e-4f);
-        assertEquals(0.045f, LockShadeState.blurScaleRatio(0.5f, zoomCfg), 1e-4f);
+        assertEquals(0.0f, LockShadeState.blurScaleRatio(1.0f, zoomCfg), 1e-4f);
+        assertEquals(0.0f, LockShadeState.blurScaleRatio(0.5f, zoomCfg), 1e-4f);
         // Active DISMISSING / PULLING drags never release touchable region mid-gesture.
         assertFalse(LockShadeState.shouldReleaseTouchableOnDismiss(LockShadeState.DISMISSING, 0.10f, 0f));
         assertFalse(LockShadeState.shouldReleaseTouchableOnDismiss(LockShadeState.PULLING, 0.10f, 1f));
@@ -416,6 +420,60 @@ public class LockShadeCoreTest {
         assertNotEquals(sigA, LockShadeBackdrop.buildCurtainStaticSig(glassMoreRefraction, 100, 20));
         assertEquals(5, LockShadeBackdrop.quantizeBlurScale(0.10f));
         assertEquals(44, LockShadeBackdrop.quantizeBlurScale(0.92f));
+    }
+
+    @Test
+    public void softGlassCurtainBoundsAndRefractionParamsPreventShift() {
+        assertEquals(0, LockShadeBackdrop.computeSoftGlassCurtainHeightPx(0f, 2400f));
+        assertEquals(1200, LockShadeBackdrop.computeSoftGlassCurtainHeightPx(0.5f, 2400f));
+        assertEquals(2400, LockShadeBackdrop.computeSoftGlassCurtainHeightPx(1.0f, 2400f));
+        assertEquals(2400, LockShadeBackdrop.computeSoftGlassCurtainHeightPx(1.5f, 2400f));
+
+        assertEquals(0f, LockShadeBackdrop.clampCurtainCornerPx(84f, 1080, 0), 1e-4f);
+        assertEquals(25f, LockShadeBackdrop.clampCurtainCornerPx(84f, 1080, 50), 1e-4f);
+        assertEquals(84f, LockShadeBackdrop.clampCurtainCornerPx(84f, 1080, 1200), 1e-4f);
+
+        // BackdropHostLayout#onLayout preserves managed curtain height and clamps to host height.
+        assertEquals(-1, LockShadeBackdrop.resolveCurtainLayoutBottomPx(-1, 2400));
+        assertEquals(0, LockShadeBackdrop.resolveCurtainLayoutBottomPx(0, 2400));
+        assertEquals(48, LockShadeBackdrop.resolveCurtainLayoutBottomPx(48, 2400));
+        assertEquals(2400, LockShadeBackdrop.resolveCurtainLayoutBottomPx(2800, 2400));
+        assertEquals(0, LockShadeBackdrop.resolveCurtainLayoutBottomPx(120, 0));
+
+        // Static SDF max size follows host dimensions so per-frame curtain height changes don't re-upload MiGlass.
+        assertEquals(2400, LockShadeBackdrop.resolveCurtainSdfMaxSizePx(2400, 600));
+        assertEquals(1080, LockShadeBackdrop.resolveCurtainSdfMaxSizePx(1080, 1080));
+        assertEquals(600, LockShadeBackdrop.resolveCurtainSdfMaxSizePx(0, 600));
+        assertEquals(0, LockShadeBackdrop.resolveCurtainSdfMaxSizePx(0, -10));
+
+        float[] base = new float[42];
+        base[21] = 80f;
+        base[22] = 1000f;
+        base[24] = 0.8f;
+        base[32] = 3.0f;
+
+        float[] zero = LockShadeBackdrop.applyCurtainRefractionParams(base, 0f);
+        assertNotNull(zero);
+        assertEquals(0f, zero[21], 1e-4f);
+        assertEquals(0f, zero[22], 1e-4f);
+        assertEquals(0f, zero[24], 1e-4f);
+        assertEquals(1.0f, zero[32], 1e-4f);
+        // Base array must remain untouched
+        assertEquals(80f, base[21], 1e-4f);
+        assertEquals(0.8f, base[24], 1e-4f);
+        assertEquals(3.0f, base[32], 1e-4f);
+
+        float[] unit = LockShadeBackdrop.applyCurtainRefractionParams(base, 1.0f);
+        assertEquals(80f, unit[21], 1e-4f);
+        assertEquals(1000f, unit[22], 1e-4f);
+        assertEquals(0.8f, unit[24], 1e-4f);
+        assertEquals(3.0f, unit[32], 1e-4f);
+
+        float[] boosted = LockShadeBackdrop.applyCurtainRefractionParams(base, 1.5f);
+        assertEquals(120f, boosted[21], 1e-4f);
+        assertEquals(1500f, boosted[22], 1e-4f);
+        assertEquals(1.2f, boosted[24], 1e-4f);
+        assertEquals(4.0f, boosted[32], 1e-4f);
     }
 
     private static class BaseHostFixture {
@@ -725,6 +783,19 @@ public class LockShadeCoreTest {
         assertEquals(0.08f, LockShadeState.settleCloseWallpaperDuration(0.20f), 1e-4f);
         assertEquals(LockShadeState.SETTLE_CLOSE_WALLPAPER_MAX_SEC,
                 LockShadeState.settleCloseWallpaperDuration(0.50f), 1e-4f);
+
+        // Mid-flight catch reverse fade-out: zero jump at/above anchor, smooth fade to 0 on upward motion.
+        assertEquals(0.60f, LockShadeState.catchReverseFadeAlpha(0.70f, 0.70f, 0.60f), 1e-4f);
+        assertEquals(0.60f, LockShadeState.catchReverseFadeAlpha(0.76f, 0.70f, 0.60f), 1e-4f);
+        assertEquals(0.30f, LockShadeState.catchReverseFadeAlpha(0.575f, 0.70f, 0.60f), 1e-3f);
+        assertEquals(0f, LockShadeState.catchReverseFadeAlpha(0.45f, 0.70f, 0.60f), 1e-4f);
+        assertEquals(0f, LockShadeState.catchReverseFadeAlpha(0.20f, 0.70f, 0.60f), 1e-4f);
+        // Low-progress catch (< 0.25) smoothly fades over [0, anchorProgress] and hits 0 at closed.
+        assertEquals(0.40f, LockShadeState.catchReverseFadeAlpha(0.16f, 0.16f, 0.40f), 1e-4f);
+        assertEquals(0.20f, LockShadeState.catchReverseFadeAlpha(0.08f, 0.16f, 0.40f), 1e-3f);
+        assertEquals(0f, LockShadeState.catchReverseFadeAlpha(0f, 0.16f, 0.40f), 1e-4f);
+        assertEquals(0f, LockShadeState.catchReverseFadeAlpha(0.50f, 0.70f, 0f), 1e-4f);
+        assertEquals(0f, LockShadeState.catchReverseFadeAlpha(0f, 0f, 0.50f), 1e-4f);
     }
 
     @Test
@@ -781,5 +852,437 @@ public class LockShadeCoreTest {
         assertEquals(0, LockShadeState.classicRevealBottomPx(0f, 2400));
         assertEquals(1440, LockShadeState.classicRevealBottomPx(0.60f, 2400));
         assertEquals(2400, LockShadeState.classicRevealBottomPx(1.0f, 2400));
+    }
+
+    @Test
+    public void smoothnessHotPathPoliciesGuardPerFrameWork() {
+        // Deferring drag apply during entry/catch offset spring avoids double applyProgress per vsync.
+        assertTrue(com.os4.musiccover.shade.LockShadeController.shouldDeferDragApplyToFrame(true, true, true));
+        assertFalse(com.os4.musiccover.shade.LockShadeController.shouldDeferDragApplyToFrame(false, true, true));
+        assertFalse(com.os4.musiccover.shade.LockShadeController.shouldDeferDragApplyToFrame(true, false, true));
+        assertFalse(com.os4.musiccover.shade.LockShadeController.shouldDeferDragApplyToFrame(true, true, false));
+
+        // BlurProvider radii sampling stops once NC container + glass radii are observed, except on updateMaxRadius.
+        assertTrue(com.os4.musiccover.shade.LockShadeMaterial.shouldSampleBlurProviderRadii(
+                "updateMaxRadius", false, 120, true, 44, 545));
+        assertFalse(com.os4.musiccover.shade.LockShadeMaterial.shouldSampleBlurProviderRadii(
+                "setBlurRatio", true, 120, true, 44, 545));
+        assertFalse(com.os4.musiccover.shade.LockShadeMaterial.shouldSampleBlurProviderRadii(
+                "setBlurRatio", false, 120, true, 44, 545));
+        // Non-NC provider seen first must still allow NC provider to override observed container radius.
+        assertTrue(com.os4.musiccover.shade.LockShadeMaterial.shouldSampleBlurProviderRadii(
+                "setBlurRatio", true, 300, false, 44, 545));
+        assertFalse(com.os4.musiccover.shade.LockShadeMaterial.shouldSampleBlurProviderRadii(
+                "setBlurRatio", false, 300, false, 44, 545));
+        assertTrue(com.os4.musiccover.shade.LockShadeMaterial.shouldSampleBlurProviderRadii(
+                "setBlurRatio", false, -1, false, 44, 545));
+
+        // StackScrollAlgorithm StateFlow index check runs on switch boundary / post-switch, not every drag frame.
+        assertFalse(com.os4.musiccover.shade.LockShadeHooks.shouldForceLayoutIndexFlowCheck(false, false));
+        assertTrue(com.os4.musiccover.shade.LockShadeHooks.shouldForceLayoutIndexFlowCheck(true, false));
+        assertTrue(com.os4.musiccover.shade.LockShadeHooks.shouldForceLayoutIndexFlowCheck(false, true));
+
+        // Classic wallpaper RenderEffect quantization snaps <0.5px to 0 and quantizes to 2px steps.
+        assertEquals(0, com.os4.musiccover.shade.LockShadeBackdrop.quantizeWallpaperBlurPx(0f));
+        assertEquals(0, com.os4.musiccover.shade.LockShadeBackdrop.quantizeWallpaperBlurPx(0.49f));
+        assertEquals(0, com.os4.musiccover.shade.LockShadeBackdrop.quantizeWallpaperBlurPx(Float.NaN));
+        assertEquals(2, com.os4.musiccover.shade.LockShadeBackdrop.quantizeWallpaperBlurPx(0.6f));
+        assertEquals(18, com.os4.musiccover.shade.LockShadeBackdrop.quantizeWallpaperBlurPx(17.8f));
+        assertEquals(36, com.os4.musiccover.shade.LockShadeBackdrop.quantizeWallpaperBlurPx(36f));
+    }
+
+    @Test
+    public void stockNotificationExpandAnimSuppressionAndPreDrawMaintenancePolicies() {
+        // Stock panel expand/appear/stretch/blur animators are suppressed only while built-in
+        // LockShade is actively spoofing an unlocked keyguard and not restoring or yielding to CC.
+        assertTrue(LockShadeState.shouldSuppressStockPanelAnim(false, true, false, false, false, false));
+        assertTrue(LockShadeState.shouldSuppressStockPanelAnim(false, true, false, false, true, true));
+        assertFalse(LockShadeState.shouldSuppressStockPanelAnim(true, true, false, false, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockPanelAnim(false, false, false, false, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockPanelAnim(false, true, true, false, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockPanelAnim(false, true, false, true, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockPanelAnim(false, true, false, false, true, false));
+
+        // Stack entry transitions (topPadding / Folme scroll / numState fade) snap during pull/settle
+        // but stay animated once OPEN so interactive scroll, group expand, and swipe dismiss work naturally.
+        assertTrue(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.PULLING, true, false, false));
+        assertTrue(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.SETTLING_OPEN, true, false, false));
+        assertTrue(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.SETTLING_CLOSE, true, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.OPEN, true, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.DISMISSING, true, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.IDLE, true, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.ARMED, true, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.PULLING, false, false, false));
+        assertFalse(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.PULLING, true, true, false));
+        assertFalse(LockShadeState.shouldSuppressStockStackEntryAnim(LockShadeState.PULLING, true, false, true));
+
+        // ShadeSwitchControllerImpl$notification$1#setTriggerAppeared snaps unless horizontally switching CC.
+        assertTrue(LockShadeState.shouldSuppressSwitchTriggerAnim(true, false, false));
+        assertFalse(LockShadeState.shouldSuppressSwitchTriggerAnim(false, false, false));
+        assertFalse(LockShadeState.shouldSuppressSwitchTriggerAnim(true, true, false));
+        assertFalse(LockShadeState.shouldSuppressSwitchTriggerAnim(true, false, true));
+
+        // Heavy PreDraw maintenance is gated exclusively to settled OPEN.
+        assertTrue(LockShadeState.shouldRunHeavyPreDrawMaintenance(LockShadeState.OPEN));
+        assertFalse(LockShadeState.shouldRunHeavyPreDrawMaintenance(LockShadeState.IDLE));
+        assertFalse(LockShadeState.shouldRunHeavyPreDrawMaintenance(LockShadeState.ARMED));
+        assertFalse(LockShadeState.shouldRunHeavyPreDrawMaintenance(LockShadeState.PULLING));
+        assertFalse(LockShadeState.shouldRunHeavyPreDrawMaintenance(LockShadeState.SETTLING_OPEN));
+        assertFalse(LockShadeState.shouldRunHeavyPreDrawMaintenance(LockShadeState.SETTLING_CLOSE));
+        assertFalse(LockShadeState.shouldRunHeavyPreDrawMaintenance(LockShadeState.DISMISSING));
+
+        // MiuiPanelAnimValueObjectImpl neutral state matches STATE_PANEL_APPEARED (1f) +
+        // STATE_EXPAND_INIT/STATE_SLIDE_IN (0f); STATE_PANEL_HIDDEN (0f) is non-neutral.
+        assertFalse(com.os4.musiccover.shade.LockShadeController.isPanelAnimNonNeutral(
+                false, false, 1f, 1f, 1f, 1f, 0f, 0f, 0f));
+        assertTrue(com.os4.musiccover.shade.LockShadeController.isPanelAnimNonNeutral(
+                false, false, 1f, 1f, 0f, 0f, 0f, 0f, 0f));
+        assertTrue(com.os4.musiccover.shade.LockShadeController.isPanelAnimNonNeutral(
+                false, false, 1f, 1f, 1f, 1f, -40f, 0f, 0f));
+        assertTrue(com.os4.musiccover.shade.LockShadeController.isPanelAnimNonNeutral(
+                false, false, 1f, 1f, 1f, 1f, 0f, 24f, 0f));
+        assertTrue(com.os4.musiccover.shade.LockShadeController.isPanelAnimNonNeutral(
+                true, false, 1f, 1f, 1f, 1f, 0f, 0f, 0f));
+
+        // Suppressed OverScroller.startFolmeScroll snaps ownScrollY to startY + dy.
+        assertEquals(360, com.os4.musiccover.shade.LockShadeHooks.resolveFolmeScrollTargetY(0, 360));
+        assertEquals(120, com.os4.musiccover.shade.LockShadeHooks.resolveFolmeScrollTargetY(360, -240));
+    }
+
+    @Test
+    public void topRightCcPullConfigHitZoneAndOverlayExitPolicy() {
+        // Default keeps legacy horizontal NC-CC swipe; JSON round-trips topRightCcPull cleanly.
+        assertFalse(LockShadeConfig.DEFAULT.topRightCcPull);
+        LockShadeConfig enabledCfg = new LockShadeConfig(
+                false, 1.2f, 50, LockShadeConfig.MATERIAL_SOFT_GLASS, 100, 40, 1.5f,
+                LockShadeConfig.BG_SYSTEM, false, 0, false, true,
+                LockShadeConfig.STYLE_SOFT_GLASS,
+                LockShadeConfig.DEFAULT_CLASSIC_DESKTOP_BLUR,
+                LockShadeConfig.DEFAULT_CLASSIC_WALLPAPER_BLUR,
+                LockShadeConfig.DEFAULT_CLASSIC_FADE_END_PERCENT,
+                true);
+        LockShadeConfig parsed = LockShadeConfig.parse(enabledCfg.toJson());
+        assertTrue(parsed.topRightCcPull);
+        assertEquals(enabledCfg, parsed);
+
+        // Missing field in older persisted JSON defaults to false.
+        assertFalse(LockShadeConfig.parse("{\"shadeStyle\":1}").topRightCcPull);
+
+        // Top-right pull-down mode keeps LockShade alive under Control Center (lockscreen-like).
+        assertFalse(LockShadeState.shouldExitLockShadeOnControlCenter(true, false, true));
+        assertFalse(LockShadeState.shouldExitLockShadeOnControlCenter(true, true, true));
+        assertFalse(LockShadeState.shouldExitLockShadeOnControlCenter(true, false, false));
+        // Legacy horizontal mode still exits LockShade when CC appears outside an active switch.
+        assertTrue(LockShadeState.shouldExitLockShadeOnControlCenter(false, false, true));
+        assertFalse(LockShadeState.shouldExitLockShadeOnControlCenter(false, true, true));
+        assertFalse(LockShadeState.shouldExitLockShadeOnControlCenter(false, false, false));
+
+        // Top-right hit zone (LTR: right half within topZoneHeightPx; RTL: left half).
+        assertTrue(LockShadeTouch.isPointInTopRightCcPullZone(900f, 40f, 1080, 120, 0, 0, false, true));
+        assertTrue(LockShadeTouch.isPointInTopRightCcPullZone(540f, 120f, 1080, 120, 0, 0, false, true));
+        assertFalse(LockShadeTouch.isPointInTopRightCcPullZone(539f, 40f, 1080, 120, 0, 0, false, true));
+        assertFalse(LockShadeTouch.isPointInTopRightCcPullZone(900f, 121f, 1080, 120, 0, 0, false, true));
+        assertFalse(LockShadeTouch.isPointInTopRightCcPullZone(900f, -1f, 1080, 120, 0, 0, false, true));
+        assertFalse(LockShadeTouch.isPointInTopRightCcPullZone(900f, 40f, 1080, 120, 0, 0, false, false));
+        // Safe inset right excludes edge cutout/bezel.
+        assertFalse(LockShadeTouch.isPointInTopRightCcPullZone(1060f, 40f, 1080, 120, 0, 30, false, true));
+        // RTL mirrors to top-left half.
+        assertTrue(LockShadeTouch.isPointInTopRightCcPullZone(200f, 40f, 1080, 120, 0, 0, true, true));
+        assertFalse(LockShadeTouch.isPointInTopRightCcPullZone(900f, 40f, 1080, 120, 0, 0, true, true));
+
+        // Overlaid CC stays active through closing animation even after appearance turns false.
+        assertTrue(com.os4.musiccover.shade.LockShadeController.resolveControlCenterVisibleOrAnimating(
+                Boolean.TRUE, Boolean.FALSE, 0.4f, 0.3f, true));
+        assertTrue(com.os4.musiccover.shade.LockShadeController.resolveControlCenterVisibleOrAnimating(
+                Boolean.FALSE, Boolean.FALSE, 0.05f, 0.0f, false));
+        assertTrue(com.os4.musiccover.shade.LockShadeController.resolveControlCenterVisibleOrAnimating(
+                Boolean.FALSE, Boolean.FALSE, 0.0f, 0.05f, false));
+        assertFalse(com.os4.musiccover.shade.LockShadeController.resolveControlCenterVisibleOrAnimating(
+                Boolean.FALSE, Boolean.FALSE, 0.0f, 0.0f, false));
+    }
+
+    private interface ReflectionFixtureIface {
+        default String defaultPing() {
+            return "iface-ok";
+        }
+    }
+
+    private static class ReflectionFixtureBase implements ReflectionFixtureIface {
+        private int secretZero() {
+            return 42;
+        }
+
+        private float widenedFloat(float v) {
+            return v * 2f;
+        }
+    }
+
+    private static final class ReflectionFixtureSub extends ReflectionFixtureBase {
+        boolean flag;
+
+        private boolean setFlag(boolean v) {
+            flag = v;
+            return v;
+        }
+
+        private int measureChars(CharSequence cs) {
+            return cs.length();
+        }
+
+        private int sumTwo(int a, int b) {
+            return a + b;
+        }
+    }
+
+    @Test
+    public void reflectionMethodCacheResolvesZeroSingleMultiAndClearsCleanly() throws Exception {
+        com.os4.musiccover.shade.LockShadeReflection.clearCache();
+        ReflectionFixtureSub target = new ReflectionFixtureSub();
+
+        // Zero-arg superclass private method + interface default method + repeated cache hit.
+        assertEquals(42, com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "secretZero"));
+        assertEquals(42, com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "secretZero"));
+        assertEquals("iface-ok", com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "defaultPing"));
+
+        // Single-arg primitive unboxing (Boolean -> boolean), numeric widening (Integer -> float),
+        // and assignable interface parameter (String -> CharSequence).
+        assertEquals(Boolean.TRUE,
+                com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "setFlag", Boolean.TRUE));
+        assertTrue(target.flag);
+        assertEquals(10f,
+                ((Float) com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "widenedFloat", 5)),
+                1e-4f);
+        assertEquals(5, com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "measureChars", "hello"));
+
+        // Negative cache miss returns null cleanly without throwing.
+        assertEquals(null, com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "doesNotExist"));
+        assertEquals(null, com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "doesNotExist", 1));
+
+        // Multi-arg findMethod caches and returns exact Method instance on repeat lookups.
+        java.lang.reflect.Method m1 = com.os4.musiccover.shade.LockShadeReflection.findMethod(
+                ReflectionFixtureSub.class, "sumTwo", int.class, int.class);
+        java.lang.reflect.Method m2 = com.os4.musiccover.shade.LockShadeReflection.findMethod(
+                ReflectionFixtureSub.class, "sumTwo", int.class, int.class);
+        assertTrue(m1 != null && m1 == m2);
+        assertEquals(7, m1.invoke(target, 3, 4));
+
+        com.os4.musiccover.shade.LockShadeReflection.clearCache();
+        assertEquals(42, com.os4.musiccover.shade.LockShadeReflection.callOrNull(target, "secretZero"));
+    }
+
+    @Test
+    public void packedRowMaterialSignaturesAreDistinctAcrossModesAndKinds() {
+        java.util.HashSet<Integer> seen = new java.util.HashSet<>();
+        int[] styles = {LockShadeMaterial.STYLE_NONE, LockShadeMaterial.STYLE_BLUR, LockShadeMaterial.STYLE_GLASS};
+        int[] uiModes = {-1, 0x00, 0x10, 0x20};
+        int[] kinds = {0, 1, 2, 3, 4};
+        for (int s : styles) {
+            for (int vm = 0; vm <= 1; vm++) {
+                for (int ui : uiModes) {
+                    for (int k : kinds) {
+                        int packed = LockShadeMaterial.packRowMaterialSig(s, vm, ui, k, 0);
+                        assertTrue("collision for style=" + s + " vm=" + vm + " ui=" + ui + " k=" + k,
+                                seen.add(packed));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void opaqueDimCullingPolicyHidesDimUnderFullWallpaper() {
+        assertTrue(LockShadeBackdrop.shouldHideDimUnderOpaqueWallpaper(true, 1f));
+        assertTrue(LockShadeBackdrop.shouldHideDimUnderOpaqueWallpaper(true, 0.9995f));
+        assertFalse(LockShadeBackdrop.shouldHideDimUnderOpaqueWallpaper(true, 0.95f));
+        assertFalse(LockShadeBackdrop.shouldHideDimUnderOpaqueWallpaper(false, 1f));
+    }
+
+    @Test
+    public void sfgApiViewGlassGuardAndDarkBaseCorrectionWorkAsExpected() {
+        float[] sfgTuned = new float[42];
+        sfgTuned[0] = 0.67f;
+        sfgTuned[34] = 0.48f;
+        float[] staleDarkReplay = new float[42];
+        staleDarkReplay[0] = 0.67f;
+        staleDarkReplay[34] = 0.0f;
+
+        // Matching array for the active session + revision passes through untouched.
+        assertEquals(LockShadeMaterial.SFG_VIEW_GLASS_ALLOW,
+                LockShadeMaterial.classifySfgViewSetMiGlass(
+                        sfgTuned.clone(), 10L, 4L, 10L, 4L, sfgTuned));
+        // Mismatching replay (e.g. HyperLight Lyo2.A/C unlocked-dark replay) is blocked.
+        assertEquals(LockShadeMaterial.SFG_VIEW_GLASS_BLOCK_STALE,
+                LockShadeMaterial.classifySfgViewSetMiGlass(
+                        staleDarkReplay, 10L, 4L, 10L, 4L, sfgTuned));
+        // Null clears glass cleanly.
+        assertEquals(LockShadeMaterial.SFG_VIEW_GLASS_ALLOW,
+                LockShadeMaterial.classifySfgViewSetMiGlass(
+                        null, 10L, 4L, 10L, 4L, sfgTuned));
+        // First-time direct View.setMiGlass or new session/revision triggers direct SFG tuning.
+        assertEquals(LockShadeMaterial.SFG_VIEW_GLASS_TUNE_DIRECT,
+                LockShadeMaterial.classifySfgViewSetMiGlass(
+                        staleDarkReplay, 10L, 5L, 10L, 4L, sfgTuned));
+        assertEquals(LockShadeMaterial.SFG_VIEW_GLASS_TUNE_DIRECT,
+                LockShadeMaterial.classifySfgViewSetMiGlass(
+                        staleDarkReplay, 11L, 4L, 10L, 4L, sfgTuned));
+        assertEquals(LockShadeMaterial.SFG_VIEW_GLASS_TUNE_DIRECT,
+                LockShadeMaterial.classifySfgViewSetMiGlass(
+                        staleDarkReplay, 10L, 4L, -1L, Long.MIN_VALUE, null));
+
+        // When unifyEnabled=false, dark unlocked input (0.67/0.16) is corrected to bright keyguard base.
+        float[] unlockedDark = {0.67f, 0.16f};
+        float[] keyguardBright = {0.0f, 2.0f};
+        assertEquals(keyguardBright,
+                LockShadeMaterial.selectSfgBaseGlassParams(false, 0, unlockedDark, keyguardBright));
+        // When unifyEnabled=true, tuneGlassParams handles unifiedBaseParams + offsetLockscreen directly.
+        assertEquals(unlockedDark,
+                LockShadeMaterial.selectSfgBaseGlassParams(true, 0, unlockedDark, keyguardBright));
+        // Bright keyguard input or custom-bg focus rows are preserved as-is.
+        assertEquals(keyguardBright,
+                LockShadeMaterial.selectSfgBaseGlassParams(false, 0, keyguardBright, keyguardBright));
+        assertEquals(unlockedDark,
+                LockShadeMaterial.selectSfgBaseGlassParams(false, 4, unlockedDark, keyguardBright));
+
+        // Exit restore must run even when rows were only live-dressed / SFG-isolated (DRESSED_ROWS empty).
+        assertFalse(LockShadeMaterial.shouldScheduleRowRestore(0, 0, 0));
+        assertTrue(LockShadeMaterial.shouldScheduleRowRestore(1, 0, 0));
+        assertTrue(LockShadeMaterial.shouldScheduleRowRestore(0, 1, 0));
+        assertTrue(LockShadeMaterial.shouldScheduleRowRestore(0, 0, 1));
+    }
+
+    @Test
+    public void nativeUnlockedShadeRestorePoliciesAvoidDarkContainerAndStaleOverrides() {
+        // Unlocked restore uses non-heads-up fix context (false); keyguard dressing uses true.
+        assertFalse(LockShadeMaterial.shouldUseKeyguardFixContextMode(false));
+        assertTrue(LockShadeMaterial.shouldUseKeyguardFixContextMode(true));
+
+        // Once LockShade is inactive, native unlocked ViewEffect rebinds clear pending exit restore
+        // so the 32ms fallback does not clobber fresh SystemUI + HyperLight material state.
+        assertTrue(LockShadeMaterial.shouldClearPendingRestoreOnNativeEffect(
+                false, false, false, "NotificationRowGlassEffect"));
+        assertTrue(LockShadeMaterial.shouldClearPendingRestoreOnNativeEffect(
+                false, false, false, "FocusNotificationGlassEffect"));
+        assertFalse(LockShadeMaterial.shouldClearPendingRestoreOnNativeEffect(
+                false, false, false, "NotificationRowGlassOnKeyguardEffect"));
+        assertFalse(LockShadeMaterial.shouldClearPendingRestoreOnNativeEffect(
+                true, false, false, "NotificationRowGlassEffect"));
+        assertFalse(LockShadeMaterial.shouldClearPendingRestoreOnNativeEffect(
+                false, true, false, "NotificationRowGlassEffect"));
+        assertFalse(LockShadeMaterial.shouldClearPendingRestoreOnNativeEffect(
+                false, false, true, "NotificationRowGlassEffect"));
+        assertFalse(LockShadeMaterial.shouldClearPendingRestoreOnNativeEffect(
+                false, false, false, null));
+
+        // Native unlocked shade entry (e.g. CC -> swipe left under topRightCcPull) flushes only
+        // when LockShade is inactive, unlocked, and container blur or pending rows are still dirty.
+        assertFalse(LockShadeMaterial.shouldFlushNativeUnlockedShade(false, false, false, 0, 0, 0));
+        assertTrue(LockShadeMaterial.shouldFlushNativeUnlockedShade(false, false, true, 0, 0, 0));
+        assertTrue(LockShadeMaterial.shouldFlushNativeUnlockedShade(false, false, false, 1, 0, 0));
+        assertTrue(LockShadeMaterial.shouldFlushNativeUnlockedShade(false, false, false, 0, 1, 0));
+        assertTrue(LockShadeMaterial.shouldFlushNativeUnlockedShade(false, false, false, 0, 0, 1));
+        assertFalse(LockShadeMaterial.shouldFlushNativeUnlockedShade(true, false, true, 1, 1, 1));
+        assertFalse(LockShadeMaterial.shouldFlushNativeUnlockedShade(false, true, true, 1, 1, 1));
+    }
+
+    @Test
+    public void phoneLandscapeBlockingPolicyAndReservedConfigSwitchHold() {
+        // Default config disables LockShade in phone landscape while preserving JSON round-trip.
+        assertFalse(LockShadeConfig.DEFAULT.phoneLandscapeEnabled);
+        LockShadeConfig enabledCfg = LockShadeConfig.parse("{\"phoneLandscapeEnabled\":true}");
+        assertTrue(enabledCfg.phoneLandscapeEnabled);
+        assertEquals(enabledCfg, LockShadeConfig.parse(enabledCfg.toJson()));
+        assertFalse(LockShadeConfig.parse("{}").phoneLandscapeEnabled);
+
+        // System characteristics token parser for ro.build.characteristics.
+        assertFalse(LockShadeState.hasTabletCharacteristic(null));
+        assertFalse(LockShadeState.hasTabletCharacteristic(""));
+        assertFalse(LockShadeState.hasTabletCharacteristic("default,nosdcard"));
+        assertFalse(LockShadeState.hasTabletCharacteristic("notatablet"));
+        assertTrue(LockShadeState.hasTabletCharacteristic("tablet"));
+        assertTrue(LockShadeState.hasTabletCharacteristic("nosdcard, tablet "));
+        assertTrue(LockShadeState.hasTabletCharacteristic("TABLET,nosdcard"));
+
+        // Tablet / unfolded large-screen detection.
+        assertTrue(LockShadeState.isTabletFormFactor(true, 400));
+        assertTrue(LockShadeState.isTabletFormFactor(false, 600));
+        assertTrue(LockShadeState.isTabletFormFactor(false, 840));
+        assertFalse(LockShadeState.isTabletFormFactor(false, 392));
+        assertFalse(LockShadeState.isTabletFormFactor(false, 599));
+        assertFalse(LockShadeState.isTabletFormFactor(false, 0));
+
+        // Blocking matrix: only phones in landscape are blocked when switch is off.
+        assertTrue(LockShadeState.shouldBlockForPhoneLandscape(false, true, false));
+        assertFalse(LockShadeState.shouldBlockForPhoneLandscape(false, false, false));
+        assertFalse(LockShadeState.shouldBlockForPhoneLandscape(false, true, true));
+        assertFalse(LockShadeState.shouldBlockForPhoneLandscape(false, false, true));
+        // Reserved switch enabled allows phone landscape.
+        assertFalse(LockShadeState.shouldBlockForPhoneLandscape(true, true, false));
+        assertFalse(LockShadeState.shouldBlockForPhoneLandscape(true, false, false));
+    }
+
+    @Test
+    public void topFadeMaskAndInteractiveScrollEaseBypassPoliciesHold() {
+        // Closed shade never enables top fade mask.
+        assertFalse(com.os4.musiccover.shade.LockShadeController.shouldShowTopFadeMask(false, true, 120f, 100));
+        assertFalse(com.os4.musiccover.shade.LockShadeController.shouldShowTopFadeMask(false, false, Float.NaN, 100));
+
+        // Open shade with expanded cover: mask follows pushed cover block top.
+        assertTrue(com.os4.musiccover.shade.LockShadeController.shouldShowTopFadeMask(true, true, 120f, null));
+        assertTrue(com.os4.musiccover.shade.LockShadeController.shouldShowTopFadeMask(true, true, -40f, null));
+        assertFalse(com.os4.musiccover.shade.LockShadeController.shouldShowTopFadeMask(true, true, Float.NaN, 100));
+
+        // Open shade without cover: mask follows OEM clockTopPushedByNotifFlow.
+        assertTrue(com.os4.musiccover.shade.LockShadeController.shouldShowTopFadeMask(true, false, Float.NaN, 140));
+        assertFalse(com.os4.musiccover.shade.LockShadeController.shouldShowTopFadeMask(true, false, Float.NaN, null));
+
+        // ClockRoom bypasses 300ms ease during interactive drag/fling scrolling.
+        assertFalse(com.os4.musiccover.clock.ClockRoomPolicy.shouldBypassRoomEase(false, false, false));
+        assertTrue(com.os4.musiccover.clock.ClockRoomPolicy.shouldBypassRoomEase(true, false, false));
+        assertTrue(com.os4.musiccover.clock.ClockRoomPolicy.shouldBypassRoomEase(false, true, false));
+        assertTrue(com.os4.musiccover.clock.ClockRoomPolicy.shouldBypassRoomEase(false, false, true));
+    }
+
+    @Test
+    public void realKeyguardGuardsPreventEmptyTouchableInsetsAndStaleIntercepts() {
+        // Unlocked SETTLING_CLOSE releases touchable region below threshold, but real keyguard NEVER does.
+        assertTrue(LockShadeState.shouldReleaseTouchableOnDismiss(
+                LockShadeState.SETTLING_CLOSE, 0.20f, 0f, false));
+        assertFalse(LockShadeState.shouldReleaseTouchableOnDismiss(
+                LockShadeState.SETTLING_CLOSE, 0.20f, 0f, true));
+        assertFalse(LockShadeState.shouldReleaseTouchableOnDismiss(
+                LockShadeState.IDLE, 0f, 0f, true));
+        assertFalse(LockShadeState.shouldReleaseTouchableOnDismiss(
+                LockShadeState.ARMED, 0f, 0f, true));
+
+        // Window touch dispatch must never route to LockShade while real keyguard is locked.
+        assertFalse(LockShadeState.shouldAllowLockShadeTouchIntercept(true, true, true, true, true));
+        assertFalse(LockShadeState.shouldAllowLockShadeTouchIntercept(true, false, true, false, false));
+        assertFalse(LockShadeState.shouldAllowLockShadeTouchIntercept(true, false, false, true, false));
+        assertFalse(LockShadeState.shouldAllowLockShadeTouchIntercept(true, false, false, false, true));
+        assertTrue(LockShadeState.shouldAllowLockShadeTouchIntercept(false, true, false, false, false));
+        assertTrue(LockShadeState.shouldAllowLockShadeTouchIntercept(false, false, true, false, false));
+        assertTrue(LockShadeState.shouldAllowLockShadeTouchIntercept(false, false, false, true, false));
+        assertTrue(LockShadeState.shouldAllowLockShadeTouchIntercept(false, false, false, false, true));
+        assertFalse(LockShadeState.shouldAllowLockShadeTouchIntercept(false, false, false, false, false));
+
+        // Cleanup trigger detects any residual flag even when state == IDLE.
+        assertFalse(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, false, false, false, false, false, false, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.OPEN, false, false, false, false, false, false, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, true, false, false, false, false, false, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, false, true, false, false, false, false, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, false, false, true, false, false, false, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, false, false, false, true, false, false, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, false, false, false, false, true, false, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, false, false, false, false, false, true, false));
+        assertTrue(LockShadeState.needsKeyguardCleanup(
+                LockShadeState.IDLE, false, false, false, false, false, false, true));
     }
 }

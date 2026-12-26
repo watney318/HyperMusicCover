@@ -17,6 +17,19 @@ public class HyperLightSfgTest {
         assertFalse(HyperLightSfgBridge.shouldUseApiMaterial(true, false, true));
         assertFalse(HyperLightSfgBridge.shouldUseApiMaterial(true, true, false));
         assertTrue(HyperLightSfgBridge.shouldUseApiMaterial(true, true, true));
+
+        // Fallback-aware legacy compat policy avoids the both-modes-dead dark gap:
+        // - API mode OFF -> legacy compat ON
+        assertTrue(HyperLightSfgBridge.shouldUseLegacyMaterialCompat(false, false, false, false));
+        assertTrue(HyperLightSfgBridge.shouldUseLegacyMaterialCompat(false, true, true, false));
+        // - API mode ON + snapshot available + softGlass ON -> strict SFG API (no legacy tag)
+        assertFalse(HyperLightSfgBridge.shouldUseLegacyMaterialCompat(true, true, true, false));
+        // - API mode ON + snapshot unavailable (boot race / IPC miss) -> safe legacy fallback
+        assertTrue(HyperLightSfgBridge.shouldUseLegacyMaterialCompat(true, false, false, false));
+        // - API mode ON + liquid glass active (softGlass OFF) -> legacy lockscreen tag fallback
+        assertTrue(HyperLightSfgBridge.shouldUseLegacyMaterialCompat(true, true, false, true));
+        // - API mode ON + both softGlass and liquidGlass OFF -> no HyperLight material active
+        assertFalse(HyperLightSfgBridge.shouldUseLegacyMaterialCompat(true, true, false, false));
     }
 
     @Test

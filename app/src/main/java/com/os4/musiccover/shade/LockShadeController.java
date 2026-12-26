@@ -24,6 +24,7 @@ import android.widget.FrameLayout;
 
 import com.os4.musiccover.Gen;
 import com.os4.musiccover.HyperLightCompat;
+import com.os4.musiccover.HyperPosterCompat;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.Settings;
 import com.os4.musiccover.Xp;
@@ -58,6 +59,9 @@ public final class LockShadeController {
     private static volatile float sTarget = 0f;
     private static volatile float sWallpaperFade = 0f;
     private static volatile float sWallpaperFadeStart = 0f;
+    private static volatile float sCatchWallpaperFade = 0f;
+    private static volatile float sCatchWallpaperProgress = 0f;
+    private static volatile float sCloseFadeStartProgress = 0f;
     private static volatile float sSettleFadeElapsedSec = 0f;
     private static volatile float sSettleFadeDurationSec = 0f;
     private static volatile float sCurtainAlpha = 0f;
@@ -66,6 +70,7 @@ public final class LockShadeController {
     private static volatile float sCurtainFadeOutElapsedSec = 0f;
     private static volatile boolean sSpoofingKeyguard = false;
     private static volatile boolean sExternalConflictLogged = false;
+    private static volatile Boolean sSystemTabletFlag;
     private static volatile int sStartOrientation = Configuration.ORIENTATION_UNDEFINED;
     private static volatile long sSessionGen;
 
@@ -104,6 +109,8 @@ public final class LockShadeController {
     private static WeakReference<Object> sSwitchProgressAnimator;
     private static WeakReference<Object> sSwitchVelocityTracker;
     private static WeakReference<Object> sSwitchShadeTouchHandler;
+    private static WeakReference<Object> sCcEventHandler;
+    private static Method sCcHandleExpandMethod;
     private static WeakReference<Object> sDismissViewController;
     private static WeakReference<Object> sModalController;
     private static WeakReference<View> sPendingGutsFallbackRow;
@@ -111,6 +118,16 @@ public final class LockShadeController {
     private static final long MODAL_FALLBACK_CHECK_MS = 160L;
     private static final Runnable MODAL_GUTS_FALLBACK_RUNNABLE = LockShadeController::runModalGutsFallback;
     private static WeakReference<Object> sNsslControllerInjector;
+    private static WeakReference<Object> sFaceMaskInteractor;
+    private static java.lang.reflect.Constructor<?> sMaskStateCtor;
+    private static Field sFaceMaskStateField;
+    private static Field sFaceMaskNoFaceFadeEndYField;
+    private static Field sFaceMaskFaceFadeEndYField;
+    private static Field sFaceMaskClockInteractorField;
+    private static Field sClockTopPushedFlowField;
+    private static boolean sLastTopMaskVisible;
+    private static int sLastTopMaskFadeEndY = Integer.MIN_VALUE;
+    private static boolean sRealLockCoverMaskApplied;
     private static WeakReference<Object> sNumStateTouchHandler;
     private static Field sNumTouchVmField;
     private static Field sNumTouchRegionField;
@@ -123,6 +140,18 @@ public final class LockShadeController {
     private static volatile Object sTaskStackListenerProxy;
     private static volatile boolean sSysUiFlagSet;
     private static volatile boolean sSwitchingToCc;
+    private static volatile boolean sHasCachedNativeSwitching;
+    private static volatile boolean sCachedNativeSwitching;
+    private static volatile float sCcLiveExpansion;
+    private static final long CC_STATE_CACHE_TTL_MS = 32L;
+    private static long sCcVisibleCachedAtMs;
+    private static boolean sCcVisibleCachedVal;
+    private static long sCcAppearingCachedAtMs;
+    private static boolean sCcAppearingCachedVal;
+    private static volatile boolean sTopRightCcPulling;
+    private static long sTopRightCcPullDownTime;
+    private static long sLastCcPullEventTime = -1L;
+    private static int sLastCcPullEventAction = -1;
     private static volatile boolean sRestoringHost;
     private static volatile boolean sNativeSwitchDragging;
     private static volatile boolean sNativeSwitchCandidate;
@@ -146,13 +175,17 @@ public final class LockShadeController {
     private static float sCachedDeviceCornerPx = -1f;
     private static long sLastPreDrawMaintenanceMs;
     private static boolean sPrewarmScheduled;
+    private static final long HOST_VIEWS_CACHE_TTL_MS = 30_000L;
     private static long sHostViewsCollectedAtMs;
+    private static WeakReference<Object> sHostViewsPanelRef;
+    private static WeakReference<View> sHostViewsNsslRef;
     private static long sPreparedTouchSessionGen = -1L;
     private static Field sNsslFieldScrollingEnabled;
     private static Field sNsslFieldIsExpanded;
     private static Field sNsslFieldDisallowScroll;
     private static Field sNsslFieldDisallowDismiss;
     private static Field sInjFieldStackingBottom;
+    private static Field sPanelFieldNotifContainer;
     private static final Runnable POST_SWITCH_SYNC_RUNNABLE = LockShadeController::runPostSwitchIndexSync;
     private static Field sSwFieldSwitching;
     private static Field sSwFieldDragging;
@@ -190,6 +223,11 @@ public final class LockShadeController {
     private static volatile boolean sTouchableReleasedForDismiss;
     private static WeakReference<View> sInsetsWindowRef;
     private static volatile Object sInsetsListenerProxy;
+    private static volatile Object sReusableInsetsProxy;
+    private static ClassLoader sInsetsProxyClassLoader;
+    private static Class<?> sInsetsListenerClass;
+    private static Method sVtoAddInsetsMethod;
+    private static Method sVtoRemoveInsetsMethod;
     private static boolean sInsetsOverrideActive;
     private static Method sInsetsSetMethod;
     private static Field sInsetsRegionField;
@@ -267,6 +305,7 @@ public final class LockShadeController {
         float ambientOverScrollBottom;
         boolean ambientIsFlinging;
         boolean ambientFlingRequired;
+        boolean ambientPanelAppeared;
         boolean hasRepoVal;
         Boolean repoShowingNotifs;
     }
@@ -297,7 +336,6 @@ public final class LockShadeController {
                         if (sSpring.target >= 0.5f) {
                             sWallpaperFade = 1f;
                             sCurtainAlpha = sConfig.usesClassicBlurStyle() ? 0f : 1f;
-                            applyProgress(1f);
                             enterOpen();
                         } else {
                             sWallpaperFade = 0f;
@@ -318,7 +356,8 @@ public final class LockShadeController {
                 } else {
                     float timeFade = LockShadeState.settleCloseFadeAlpha(
                             sWallpaperFadeStart, sSettleFadeElapsedSec, sSettleFadeDurationSec);
-                    float posFade = LockShadeState.dismissWallpaperFadeAlpha(sSpring.value);
+                    float posFade = LockShadeState.catchReverseFadeAlpha(
+                            sSpring.value, sCloseFadeStartProgress, sWallpaperFadeStart);
                     sWallpaperFade = Math.min(timeFade, posFade);
                 }
                 applyProgress(sSpring.value);
@@ -357,10 +396,10 @@ public final class LockShadeController {
                     sCurtainFadeOutStart = 0f;
                     sCurtainFadeOutElapsedSec = 0f;
                     sLastFrameNs = 0L;
-                    applyProgress(1f);
+                    LockShadeBackdrop.updateCurtainAlphaOnly(sConfig, 0f);
                     return;
                 }
-                applyProgress(1f);
+                LockShadeBackdrop.updateCurtainAlphaOnly(sConfig, nextCurtain);
                 scheduleFrame();
                 return;
             }
@@ -409,10 +448,6 @@ public final class LockShadeController {
     public static void bindSettings() {
         sConfig = LockShadeConfig.parse(Settings.LOCK_SHADE_CONFIG.get());
         Settings.LOCK_SHADE.apply((c, v) -> {
-            if (v && Settings.HYPERLIGHT_COMPAT.on()) {
-                Settings.HYPERLIGHT_COMPAT.set(false);
-                HyperLightCompat.onSettingChanged(false);
-            }
             Settings.LOCK_SHADE.set(v);
             setEnabled(v);
             return true;
@@ -435,7 +470,7 @@ public final class LockShadeController {
     }
 
     public static boolean enabled() {
-        return sHooksOk && Settings.LOCK_SHADE.on() && !Settings.HYPERLIGHT_COMPAT.on();
+        return sHooksOk && Settings.LOCK_SHADE.on();
     }
 
     public static void setEnabled(boolean on) {
@@ -494,6 +529,26 @@ public final class LockShadeController {
         return sSpoofingKeyguard && LockShadeState.isActive(sState);
     }
 
+    /** True while stock unlocked NC expand/appear/stretch/blur animators must be suppressed. */
+    public static boolean shouldSuppressStockPanelAnim() {
+        return LockShadeState.shouldSuppressStockPanelAnim(
+                sRestoringHost,
+                isSpoofingKeyguard(),
+                Main.realKeyguardLocked(),
+                Main.bouncerShown(),
+                isControlCenterAppearing(),
+                isControlCenterSwitching());
+    }
+
+    /** True while stock NSSL entry animations (topPadding, Folme scroll-to-default, numState fade) must snap. */
+    public static boolean isSuppressingStackEntryAnim() {
+        return LockShadeState.shouldSuppressStockStackEntryAnim(
+                sState,
+                isSpoofingKeyguard(),
+                Main.realKeyguardLocked(),
+                Main.bouncerShown());
+    }
+
     public static boolean isSettledOpen() {
         return sState == LockShadeState.OPEN;
     }
@@ -506,8 +561,99 @@ public final class LockShadeController {
 
     public static boolean isControlCenterSwitching() {
         if (sSwitchingToCc) return true;
+        if (sHasCachedNativeSwitching) return sCachedNativeSwitching;
         Object sw = currentSwitchController();
         return sw != null && readSwitchBool(sw, sSwFieldSwitching, "switching", false);
+    }
+
+    /** Called reactively from {@link ShadeLayer} on every Control Center expansion tick. */
+    public static void onControlCenterExpansion(float expansion) {
+        float clamped = LockShadeState.clamp01(expansion);
+        float prev = sCcLiveExpansion;
+        sCcLiveExpansion = clamped;
+        boolean wasActive = prev > 0.005f;
+        boolean nowActive = clamped > 0.005f;
+        if (wasActive != nowActive) {
+            invalidateCcStateCache();
+        }
+    }
+
+    /** Invalidates short-TTL reflected Control Center visibility/appearance caches. */
+    public static void invalidateCcStateCache() {
+        sCcVisibleCachedAtMs = 0L;
+        sCcAppearingCachedAtMs = 0L;
+    }
+
+    /** True when the user enabled lockscreen-style top-right Control Center pull-down. */
+    public static boolean isTopRightCcPullMode() {
+        return sConfig != null && sConfig.topRightCcPull;
+    }
+
+    /** True while an active top-right touch stream is pulling Control Center down over LockShade. */
+    public static boolean isTopRightCcPulling() {
+        return sTopRightCcPulling;
+    }
+
+    /**
+     * True when Control Center is actively being pulled down, visible, expanding, or animating
+     * closed on top of LockShade in lockscreen-like top-right pull mode.
+     *
+     * <p>Unlike {@link #isControlCenterAppearing()} (which drops to {@code false} as soon as an
+     * upward close gesture begins), this stays {@code true} until Control Center has completely
+     * finished closing so dismiss gestures are never hijacked mid-flight.
+     */
+    public static boolean isOverlayControlCenterActive() {
+        return isTopRightCcPullMode()
+                && LockShadeState.isActive(sState)
+                && (sTopRightCcPulling || isControlCenterVisibleOrAnimating());
+    }
+
+    /**
+     * Pure policy check: whether Control Center is still visible or animating on screen
+     * (used to keep overlay touches routed to Control Center until fully collapsed).
+     */
+    public static boolean resolveControlCenterVisibleOrAnimating(
+            Boolean visible,
+            Boolean appearance,
+            Float expansion,
+            Float blurRatio,
+            boolean expanded) {
+        if (Boolean.TRUE.equals(visible)) return true;
+        if (Boolean.TRUE.equals(appearance)) return true;
+        if (expansion != null && Float.isFinite(expansion) && expansion > 0.005f) return true;
+        if (blurRatio != null && Float.isFinite(blurRatio) && blurRatio > 0.005f) return true;
+        if (visible == null && appearance == null) return expanded;
+        return expanded;
+    }
+
+    /** True if Control Center is still visible, expanding, or animating closed. */
+    public static boolean isControlCenterVisibleOrAnimating() {
+        if (sCcLiveExpansion > 0.005f) {
+            return true;
+        }
+        long now = SystemClock.uptimeMillis();
+        long cachedAt = sCcVisibleCachedAtMs;
+        if (cachedAt != 0L && (now - cachedAt) < CC_STATE_CACHE_TTL_MS) {
+            return sCcVisibleCachedVal;
+        }
+        Object ec = resolveControlCenterExpandController();
+        Boolean visible = null;
+        Boolean appearance = readControlCenterAppearance();
+        Float expansion = null;
+        Float blurRatio = null;
+        if (ec != null) {
+            Object v = LockShadeReflection.callOrNull(ec, "getVisible");
+            if (v instanceof Boolean) visible = (Boolean) v;
+            Object exp = LockShadeReflection.callOrNull(ec, "getExpansion");
+            if (exp instanceof Number) expansion = ((Number) exp).floatValue();
+            Object br = LockShadeReflection.callOrNull(ec, "getBlurRatio");
+            if (br instanceof Number) blurRatio = ((Number) br).floatValue();
+        }
+        boolean res = resolveControlCenterVisibleOrAnimating(
+                visible, appearance, expansion, blurRatio, isControlCenterExpanded());
+        sCcVisibleCachedVal = res;
+        sCcVisibleCachedAtMs = now;
+        return res;
     }
 
     public static boolean isNativeSwitchDragging() {
@@ -541,6 +687,7 @@ public final class LockShadeController {
     public static boolean canAcceptPullGesture() {
         if (!enabled() || sState != LockShadeState.IDLE) return false;
         if (!Main.screenOn() || Main.realKeyguardLocked() || Main.bouncerShown()) return false;
+        if (isBlockedByPhoneLandscape()) return false;
         if (isControlCenterAppearing() || isControlCenterSwitching()) return false;
         if (hasExternalHyperLightConflict()) {
             if (!sExternalConflictLogged) {
@@ -560,9 +707,16 @@ public final class LockShadeController {
     public static boolean onStatusBarTouchEvent(Object touchHandler, MotionEvent ev) {
         if (ev == null) return false;
         noteTouchHandler(touchHandler);
+        if (Main.realKeyguardLocked()) {
+            if (hasResidualLockShadeState()) {
+                onRealKeyguardShown("sb-touch-guard");
+            }
+            return false;
+        }
         int action = ev.getActionMasked();
 
         if (action == MotionEvent.ACTION_DOWN) {
+            invalidateCcStateCache();
             if (sPullCapturing && ev.getDownTime() != sPullDownTime) {
                 clearPullCapture();
             }
@@ -573,6 +727,14 @@ public final class LockShadeController {
 
         if (sPullCapturing) {
             return handlePullStreamEvent(ev);
+        }
+        if (sTopRightCcPulling) {
+            return dispatchTopRightCcPullEvent(ev);
+        }
+        // When Control Center is overlaid above LockShade in top-right pull mode, let native
+        // status bar / Control Center touch handling own touches untouched.
+        if (isOverlayControlCenterActive()) {
+            return false;
         }
         // Once active, never leak status-bar touches into OEM MiuiStatusBarTouchHandler.
         if (LockShadeState.isActive(sState)) {
@@ -585,14 +747,29 @@ public final class LockShadeController {
     /** Handles {@code NotificationPanelViewControllerInjector#handleExternalTouch(MotionEvent)}. */
     public static boolean onExternalTouchEvent(MotionEvent ev) {
         if (ev == null) return false;
+        if (Main.realKeyguardLocked()) {
+            if (hasResidualLockShadeState()) {
+                onRealKeyguardShown("ext-touch-guard");
+            }
+            return false;
+        }
         if (!enabled()) {
             if (LockShadeState.isActive(sState) || sState == LockShadeState.ARMED) {
                 endSession(true, "setting-off");
             }
             return false;
         }
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            invalidateCcStateCache();
+        }
         if ((sState == LockShadeState.ARMED || sState == LockShadeState.PULLING) && sPullCapturing) {
             return handlePullStreamEvent(ev);
+        }
+        if (sTopRightCcPulling) {
+            return dispatchTopRightCcPullEvent(ev);
+        }
+        if (isOverlayControlCenterActive()) {
+            return false;
         }
         if (LockShadeState.isActive(sState)) {
             LockShadeTouch.onActiveOrOpenExternalTouch(ev);
@@ -612,6 +789,7 @@ public final class LockShadeController {
             }
             return false;
         }
+        invalidateCcStateCache();
         if (!canAcceptPullGesture() || isHeadsUpPinned() || isOemShadeAlreadyExpanded()) {
             return false;
         }
@@ -635,6 +813,128 @@ public final class LockShadeController {
                 rawX, w, safe[0], safe[1], isRtl, isHeadsUpPinned(), splitCc);
     }
 
+    /** True if {@code (rawX, rawY)} falls in the top-right Control Center pull-down zone. */
+    public static boolean isTopRightCcPullCoordinate(float rawX, float rawY) {
+        if (!isTopRightCcPullMode() || sState != LockShadeState.OPEN) return false;
+        View root = currentRootView();
+        if (root == null) return false;
+        int w = effectiveScreenWidthPx(root);
+        boolean isRtl = root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        int[] safe = readHorizontalCutoutInsets(root);
+        boolean splitCc = readUseControlCenter(root.getContext());
+        int topZonePx = readTopRightPullZoneHeightPx(root);
+        return LockShadeTouch.isPointInTopRightCcPullZone(
+                rawX, rawY, w, topZonePx, safe[0], safe[1], isRtl, splitCc);
+    }
+
+    private static int readTopRightPullZoneHeightPx(View root) {
+        Context ctx = root != null ? root.getContext() : Main.sAppCtx;
+        int sbHeight = 0;
+        if (ctx != null) {
+            try {
+                int id = ctx.getResources().getIdentifier("status_bar_height", "dimen", "android");
+                if (id > 0) {
+                    sbHeight = ctx.getResources().getDimensionPixelSize(id);
+                }
+            } catch (Throwable ignored) {
+            }
+            float minPx = 44f * ctx.getResources().getDisplayMetrics().density;
+            return Math.max(sbHeight, Math.round(minPx));
+        }
+        return Math.max(sbHeight, 120);
+    }
+
+    private static Object resolveCcEventHandler() {
+        Object cached = sCcEventHandler != null ? sCcEventHandler.get() : null;
+        if (cached != null) return cached;
+        Object th = resolveShadeTouchHandler(null);
+        Object handler = th != null ? LockShadeReflection.getObj(th, "controlCenterEventHandlerImpl") : null;
+        if (handler == null) {
+            Object sbTh = sTouchHandler != null ? sTouchHandler.get() : null;
+            Object innerTh = sbTh != null ? LockShadeReflection.getObj(sbTh, "shadeTouchHandler") : null;
+            if (innerTh != null) {
+                handler = LockShadeReflection.getObj(innerTh, "controlCenterEventHandlerImpl");
+            }
+        }
+        if (handler != null) {
+            sCcEventHandler = new WeakReference<>(handler);
+        }
+        return handler;
+    }
+
+    private static boolean invokeCcHandleExpandEvent(Object handler, MotionEvent ev) {
+        if (handler == null || ev == null) return false;
+        try {
+            Method m = sCcHandleExpandMethod;
+            if (m == null || !m.getDeclaringClass().isInstance(handler)) {
+                m = LockShadeReflection.findMethod(
+                        handler.getClass(), "handleExpandEvent", MotionEvent.class, String.class);
+                sCcHandleExpandMethod = m;
+            }
+            if (m != null) {
+                Object res = m.invoke(handler, ev, "status_bar");
+                return Boolean.TRUE.equals(res);
+            }
+        } catch (Throwable t) {
+            Xp.w(TAG + "ControlCenterEventHandlerImpl.handleExpandEvent failed: " + t);
+        }
+        Object fallback = LockShadeReflection.callOrNull(handler, "handleExpandEvent", ev, "status_bar");
+        return Boolean.TRUE.equals(fallback);
+    }
+
+    /**
+     * Hands a top-right {@code ACTION_DOWN} directly to {@code ControlCenterEventHandlerImpl}
+     * so native Control Center pulls down interactively over LockShade like on the real lock screen.
+     */
+    public static boolean beginTopRightCcPull(MotionEvent downEvent) {
+        if (downEvent == null || !isTopRightCcPullMode() || sState != LockShadeState.OPEN) {
+            return false;
+        }
+        Object handler = resolveCcEventHandler();
+        if (handler == null) return false;
+        boolean accepted = invokeCcHandleExpandEvent(handler, downEvent);
+        if (accepted) {
+            sTopRightCcPulling = true;
+            sTopRightCcPullDownTime = downEvent.getDownTime();
+            sLastCcPullEventTime = downEvent.getEventTime();
+            sLastCcPullEventAction = downEvent.getActionMasked();
+            invalidateCcStateCache();
+        }
+        return accepted;
+    }
+
+    /** Forwards subsequent MOVE/UP/CANCEL events of an active top-right Control Center pull. */
+    public static boolean dispatchTopRightCcPullEvent(MotionEvent ev) {
+        if (!sTopRightCcPulling || ev == null) return false;
+        int action = ev.getActionMasked();
+        long evTime = ev.getEventTime();
+        if (evTime == sLastCcPullEventTime && action == sLastCcPullEventAction) {
+            return true;
+        }
+        if (action == MotionEvent.ACTION_DOWN && ev.getDownTime() != sTopRightCcPullDownTime) {
+            clearTopRightCcPull();
+            return false;
+        }
+        sLastCcPullEventTime = evTime;
+        sLastCcPullEventAction = action;
+        Object handler = resolveCcEventHandler();
+        if (handler != null) {
+            invokeCcHandleExpandEvent(handler, ev);
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            clearTopRightCcPull();
+        }
+        return true;
+    }
+
+    private static void clearTopRightCcPull() {
+        sTopRightCcPulling = false;
+        sTopRightCcPullDownTime = 0L;
+        sLastCcPullEventTime = -1L;
+        sLastCcPullEventAction = -1;
+        invalidateCcStateCache();
+    }
+
     private static boolean tryArmPullFromDown(MotionEvent ev) {
         if (ev == null || !canAcceptPullGesture()) return false;
         View root = currentRootView();
@@ -646,10 +946,14 @@ public final class LockShadeController {
         Object panel = currentPanel();
         View nssl = currentNssl();
         if (panel != null && nssl != null) {
-            collectHostViews(panel, root, nssl);
+            ensureHostViewsCollected(panel, root, nssl);
+            resolveNsslControllerInjector(panel, resolveNsslController(nssl));
         }
+        currentRepoShowingFlow();
+        LockShadeMaterial.prewarm(root.getContext());
         LockShadeBackdrop.prewarmCurtain(
                 root.getContext(), sConfig, currentShadeWindowView(root), root, readDeviceCornerRadius(panel));
+        LockShadeLayout.prewarmBottomBar(root);
         sLastPreDrawMaintenanceMs = 0L;
         sState = LockShadeState.ARMED;
         sPullCapturing = true;
@@ -731,7 +1035,8 @@ public final class LockShadeController {
                         return true;
                     }
                     sPullAnchorProgress = 0f;
-                    beginSession(0f);
+                    // beginDragWithOffset immediately below drives the first applyProgress frame.
+                    beginSession(0f, false, false);
                     if (sState != LockShadeState.PULLING) {
                         clearPullCapture();
                         sState = LockShadeState.IDLE;
@@ -803,6 +1108,12 @@ public final class LockShadeController {
 
     public static void onNativeSwitchDown(MotionEvent ev, boolean blockedByChild) {
         if (ev == null) return;
+        if (isTopRightCcPullMode()) {
+            sSwitchBlockedByTouch = true;
+            sNativeSwitchCandidate = false;
+            sNativeSwitchDragging = false;
+            return;
+        }
         cleanupStuckSwitchIfNeeded();
         if (sIgnoredSwitchDownTime != 0L && ev.getDownTime() != sIgnoredSwitchDownTime) {
             sIgnoredSwitchDownTime = 0L;
@@ -855,7 +1166,7 @@ public final class LockShadeController {
     }
 
     public static boolean canAllowNativeSwitchIntercept() {
-        return sState == LockShadeState.OPEN && !sSwitchBlockedByTouch;
+        return !isTopRightCcPullMode() && sState == LockShadeState.OPEN && !sSwitchBlockedByTouch;
     }
 
     public static Pair<Float, Float> nativeSwitchPanelBorder() {
@@ -879,8 +1190,12 @@ public final class LockShadeController {
 
     public static void onNativeSwitchSetSwitching(Object sw, boolean switching) {
         noteSwitchController(sw);
+        sHasCachedNativeSwitching = true;
+        sCachedNativeSwitching = switching;
+        invalidateCcStateCache();
         if (switching && LockShadeState.isActive(sState)) {
             sSwitchingToCc = true;
+            LockShadeHooks.requestFlowIndexSyncOnce();
             boolean fromCtrl = readSwitchBool(sw, sSwFieldFromCtrl, "fromCtrl", false);
             Object pa = sSwitchProgressAnimator != null ? sSwitchProgressAnimator.get() : null;
             if (!fromCtrl) {
@@ -917,8 +1232,7 @@ public final class LockShadeController {
         float tx = root.getTranslationX();
         Float alphaObj = readSwitchFloat(notifHandler, sNhFieldTriggerAlpha, "triggerAlpha");
         float notifAlpha = LockShadeState.clamp01(alphaObj != null ? alphaObj : 1f);
-        float rawProg = nativeSwitchProgress();
-        float fade = isControlCenterSwitching() ? LockShadeState.clamp01(rawProg) : 1f;
+        float fade = nativeSwitchProgress();
         sSwitchTransX = tx;
         sSwitchNotifAlpha = notifAlpha;
         sSwitchFade = fade;
@@ -951,7 +1265,7 @@ public final class LockShadeController {
 
     public static boolean tryForwardNativeSwitchEvent(
             MotionEvent ev, io.github.libxposed.api.XposedInterface.Chain chain) {
-        if (ev == null || sState != LockShadeState.OPEN) return false;
+        if (ev == null || sState != LockShadeState.OPEN || isTopRightCcPullMode()) return false;
         if (sNativeSwitchDragging) {
             return handleActiveNativeSwitchEvent(ev);
         }
@@ -1085,8 +1399,11 @@ public final class LockShadeController {
     }
 
     public static boolean onNativeSwitchShow() {
-        if (!enabled() || LockShadeState.isActive(sState)) return false;
+        if (!enabled() || LockShadeState.isActive(sState) || isTopRightCcPullMode()) return false;
         if (!Main.screenOn() || Main.realKeyguardLocked() || Main.bouncerShown() || isHeadsUpPinned()) {
+            return false;
+        }
+        if (isBlockedByPhoneLandscape()) {
             return false;
         }
         if (currentPanel() == null || currentRootView() == null || currentNssl() == null) {
@@ -1107,6 +1424,7 @@ public final class LockShadeController {
         sSwitchFade = initialFade;
         View root = currentRootView();
         sSwitchTransX = root != null ? root.getTranslationX() : 0f;
+        LockShadeHooks.requestFlowIndexSyncOnce();
         enterOpen(true);
         boolean dragging = sw != null && readSwitchBool(sw, sSwFieldDragging, "dragging", false);
         sNativeSwitchDragging = dragging;
@@ -1249,8 +1567,29 @@ public final class LockShadeController {
     }
 
     private static View currentNotificationContainer(Object panel) {
-        Object ncObj = panel != null ? LockShadeReflection.getObj(panel, "notificationContainer") : null;
-        return ncObj instanceof View ? (View) ncObj : null;
+        View cached = sCachedNotifContainer != null ? sCachedNotifContainer.get() : null;
+        if (cached != null && cached.isAttachedToWindow()) {
+            return cached;
+        }
+        if (panel == null) return cached;
+        Object ncObj = null;
+        if (sPanelFieldNotifContainer == null) {
+            sPanelFieldNotifContainer = LockShadeReflection.findField(panel.getClass(), "notificationContainer");
+        }
+        if (sPanelFieldNotifContainer != null && sPanelFieldNotifContainer.getDeclaringClass().isInstance(panel)) {
+            try {
+                ncObj = sPanelFieldNotifContainer.get(panel);
+            } catch (Throwable ignored) {
+            }
+        } else {
+            ncObj = LockShadeReflection.getObj(panel, "notificationContainer");
+        }
+        if (ncObj instanceof View) {
+            View v = (View) ncObj;
+            sCachedNotifContainer = new WeakReference<>(v);
+            return v;
+        }
+        return cached;
     }
 
     private static void resetSwitchHandler(Object handler) {
@@ -1298,6 +1637,7 @@ public final class LockShadeController {
     }
 
     private static void notifySwitchExpandChanged(boolean expanded) {
+        if (expanded && isTopRightCcPullMode()) return;
         Object sw = currentSwitchController();
         if (expanded && sw != null && !isControlCenterSwitching()) {
             Object pa = sSwitchProgressAnimator != null ? sSwitchProgressAnimator.get() : null;
@@ -1515,23 +1855,22 @@ public final class LockShadeController {
 
     /** Starts a LockShade pull/reveal session from {@link LockShadeState#IDLE}. */
     public static void beginSession(float initialProgress) {
-        beginSession(initialProgress, false);
+        beginSession(initialProgress, false, true);
     }
 
     private static void beginSession(float initialProgress, boolean fromNativeSwitch) {
-        if (Main.realKeyguardLocked() || !Main.screenOn()) return;
+        beginSession(initialProgress, fromNativeSwitch, !fromNativeSwitch);
+    }
+
+    private static void beginSession(
+            float initialProgress, boolean fromNativeSwitch, boolean applyInitial) {
+        if (Main.realKeyguardLocked() || !Main.screenOn() || isBlockedByPhoneLandscape()) return;
         View root = currentRootView();
         Object panel = currentPanel();
         View nssl = currentNssl();
         if (root == null || panel == null || nssl == null) return;
 
-        long now = SystemClock.uptimeMillis();
-        if (sHostViewsCollectedAtMs <= 0L
-                || (now - sHostViewsCollectedAtMs) > 5000L
-                || sTranslateTargets.isEmpty()
-                || sTranslateTargets.get(0) != root) {
-            collectHostViews(panel, root, nssl);
-        }
+        ensureHostViewsCollected(panel, root, nssl);
         snapshotHostState(panel, root, nssl);
         sStartOrientation = root.getResources().getConfiguration().orientation;
         sSessionGen++;
@@ -1545,6 +1884,9 @@ public final class LockShadeController {
         sTarget = 1f;
         sWallpaperFade = fromNativeSwitch ? 1f : 0f;
         sWallpaperFadeStart = sWallpaperFade;
+        sCatchWallpaperFade = 0f;
+        sCatchWallpaperProgress = 0f;
+        sCloseFadeStartProgress = 0f;
         sSettleFadeElapsedSec = 0f;
         sSettleFadeDurationSec = 0f;
         sCurtainAlpha = fromNativeSwitch ? 0f : 1f;
@@ -1588,7 +1930,8 @@ public final class LockShadeController {
         startPreDrawGuard(root);
         LockShadeLayout.keepOemNumStateHidden();
         notifyCompatState(true, root, nssl, panel);
-        if (!fromNativeSwitch) {
+        LockShadeNoSink.onBeginSession();
+        if (applyInitial) {
             applyProgress(LockShadeState.clamp01(initialProgress));
         }
         final long gen = sSessionGen;
@@ -1668,8 +2011,22 @@ public final class LockShadeController {
         sCurtainFadeOutStart = interruptedCurtainFloor;
         if (dragState == LockShadeState.PULLING) {
             sCurtainAlpha = 1f;
+            float currentFade = LockShadeState.clamp01(sWallpaperFade);
+            if (currentFade > 0.001f) {
+                sCatchWallpaperFade = currentFade;
+                sCatchWallpaperProgress = LockShadeState.clamp01(fingerTarget);
+            } else {
+                sCatchWallpaperFade = 0f;
+                sCatchWallpaperProgress = 0f;
+            }
+        } else {
+            sCatchWallpaperFade = 0f;
+            sCatchWallpaperProgress = 0f;
         }
         sState = dragState;
+        if (dragState != LockShadeState.OPEN) {
+            HyperLightCompat.onBuiltInOpenPhaseChanged();
+        }
         sTarget = dragState == LockShadeState.DISMISSING ? 0f : 1f;
         restoreTouchableIfReleased();
         sDragTargetProgress = fingerTarget;
@@ -1690,14 +2047,29 @@ public final class LockShadeController {
         }
     }
 
+    /**
+     * Pure policy check: while the entry/catch offset spring is actively decaying and a
+     * Choreographer animation frame is already queued for this vsync, defer {@code applyProgress}
+     * from {@code ACTION_MOVE} to {@code FRAME_CB} (which runs in the same vsync right after
+     * input) so the full view tree and backdrop aren't updated twice per frame.
+     */
+    public static boolean shouldDeferDragApplyToFrame(
+            boolean offsetActive, boolean offsetRunning, boolean frameScheduled) {
+        return offsetActive && offsetRunning && frameScheduled;
+    }
+
     /** Updates the raw finger target progress while the offset spring decays toward 0. */
     public static void updateDragTarget(float fingerTarget) {
         if (sState == LockShadeState.IDLE) return;
         sDragTargetProgress = fingerTarget;
+        boolean offsetRunning = sOffsetActive && sOffsetSpring.isRunning();
+        if (shouldDeferDragApplyToFrame(sOffsetActive, offsetRunning, sFrameScheduled)) {
+            return;
+        }
         float displayed = LockShadeState.clamp01(
                 fingerTarget + (sOffsetActive ? sOffsetSpring.value : 0f));
         applyProgress(displayed);
-        if (sOffsetActive && sOffsetSpring.isRunning()) {
+        if (offsetRunning) {
             scheduleFrame();
         }
     }
@@ -1788,10 +2160,14 @@ public final class LockShadeController {
         }
         sTarget = clampedTarget;
         sState = clampedTarget >= 0.5f ? LockShadeState.SETTLING_OPEN : LockShadeState.SETTLING_CLOSE;
+        HyperLightCompat.onBuiltInOpenPhaseChanged();
         sAnimGen++;
         sSpring.value = sProgress;
         sSpring.retarget(clampedTarget, combinedVel, fromSettling);
         sWallpaperFadeStart = LockShadeState.clamp01(sWallpaperFade);
+        sCatchWallpaperFade = 0f;
+        sCatchWallpaperProgress = 0f;
+        sCloseFadeStartProgress = LockShadeState.clamp01(sProgress);
         sSettleFadeElapsedSec = 0f;
         float estDuration = sSpring.estimateSettleDurationSeconds();
         sSettleFadeDurationSec = clampedTarget >= 0.5f
@@ -1805,7 +2181,7 @@ public final class LockShadeController {
             cancelFrame();
             if (clampedTarget >= 0.5f) {
                 sWallpaperFade = 1f;
-                applyProgress(1f);
+                sCurtainAlpha = sConfig.usesClassicBlurStyle() ? 0f : 1f;
                 enterOpen();
             } else {
                 sWallpaperFade = 0f;
@@ -1839,6 +2215,9 @@ public final class LockShadeController {
         sTarget = 1f;
         sWallpaperFade = 1f;
         sWallpaperFadeStart = 1f;
+        sCatchWallpaperFade = 0f;
+        sCatchWallpaperProgress = 0f;
+        sCloseFadeStartProgress = 0f;
         sSettleFadeElapsedSec = 0f;
         sSettleFadeDurationSec = 0f;
         if (!fromNativeSwitch && sCurtainAlpha > 0.001f
@@ -1853,22 +2232,25 @@ public final class LockShadeController {
             sCurtainFadeOutStart = 0f;
             sCurtainFadeOutElapsedSec = 0f;
         }
+        boolean needApplyInsets = sTouchableReleasedForDismiss;
         sTouchableReleasedForDismiss = false;
         syncExpandControllerFields();
         if (!fromNativeSwitch) {
-            startTouchableInsetsOverride(currentShadeWindowView(currentRootView()), true);
+            startTouchableInsetsOverride(currentShadeWindowView(currentRootView()), needApplyInsets);
         }
         applyProgress(1f);
+        HyperLightCompat.onBuiltInOpenPhaseChanged();
         if (sCurtainFadeOutActive) {
             scheduleFrame();
         }
-        LockShadeLayout.onOpen();
         View nssl = currentNssl();
-        LockShadeMaterial.applyNotificationContainerBlur(currentNotificationContainer(), false);
-        if (nssl != null) {
-            LockShadeReflection.callOrNull(nssl, "requestChildrenUpdate");
-            LockShadeReflection.callOrNull(nssl, "updateStackPosition", Boolean.FALSE);
-            if (!fromNativeSwitch) {
+        if (!fromNativeSwitch) {
+            LockShadeLayout.onOpen();
+            LockShadeNoSink.onOpen();
+            LockShadeMaterial.applyNotificationContainerBlur(currentNotificationContainer(), false);
+            if (nssl != null) {
+                LockShadeReflection.callOrNull(nssl, "requestChildrenUpdate");
+                LockShadeReflection.callOrNull(nssl, "updateStackPosition", Boolean.FALSE);
                 final long gen = sSessionGen;
                 Gen.post(() -> {
                     if (Gen.live() && isActive() && sSessionGen == gen) {
@@ -1876,8 +2258,23 @@ public final class LockShadeController {
                     }
                 });
             }
+            com.os4.musiccover.clock.ClockRoom.reassertClockRoomImmediate();
+        } else {
+            // CC -> NC Frame 0 already applied container blur in beginSession() and primed noSink
+            // in applyProgress(1f); defer bottom-bar layout and clock-room reassert to Frame +1
+            // while the incoming panel is still near-transparent so the swipe start stays inside 8.3ms.
+            if (nssl != null) {
+                LockShadeReflection.callOrNull(nssl, "requestChildrenUpdate");
+                LockShadeReflection.callOrNull(nssl, "updateStackPosition", Boolean.FALSE);
+            }
+            final long gen = sSessionGen;
+            Gen.post(() -> {
+                if (!Gen.live() || !isActive() || sSessionGen != gen) return;
+                LockShadeLayout.onOpen();
+                LockShadeNoSink.onOpen();
+                com.os4.musiccover.clock.ClockRoom.reassertClockRoomImmediate();
+            });
         }
-        com.os4.musiccover.clock.ClockRoom.reassertClockRoom();
         notifySwitchExpandChanged(true);
         Xp.log(TAG + "entered OPEN" + (fromNativeSwitch ? " (switch)" : ""));
     }
@@ -1902,8 +2299,9 @@ public final class LockShadeController {
             Gen.removeCallbacksOn(syncNssl, POST_SWITCH_SYNC_RUNNABLE);
         }
         stopPreDrawGuard();
-        stopTouchableInsetsOverride();
-        sHostViewsCollectedAtMs = 0L;
+        // Coalesce WindowManager layout IPC with setForcePluginOpen(false, true) below;
+        // early-return branches still flush once if insets override was actually active.
+        boolean hadInsetsOverride = stopTouchableInsetsOverride(false);
         LockShadeHooks.invalidateLayoutIndexSyncCache();
         sTouchableReleasedForDismiss = false;
         clearPullCapture();
@@ -1911,14 +2309,18 @@ public final class LockShadeController {
         dismissActiveModalOnExit();
         sSwitchingToCc = false;
         sNativeSwitchDragging = false;
+        clearTopRightCcPull();
+        resetTopFadeMaskOnExit();
 
         if (sState == LockShadeState.ARMED) {
             sState = LockShadeState.IDLE;
+            if (hadInsetsOverride) applyWindowLayoutParamsOnce();
             syncSysUiStateFlag(false);
             LockShadeBackdrop.hide(false);
             return;
         }
         if (sState == LockShadeState.IDLE && !sSpoofingKeyguard && !sSaved.valid) {
+            if (hadInsetsOverride) applyWindowLayoutParamsOnce();
             syncSysUiStateFlag(false);
             LockShadeBackdrop.hide(false);
             return;
@@ -1929,6 +2331,9 @@ public final class LockShadeController {
         sTarget = 0f;
         sWallpaperFade = 0f;
         sWallpaperFadeStart = 0f;
+        sCatchWallpaperFade = 0f;
+        sCatchWallpaperProgress = 0f;
+        sCloseFadeStartProgress = 0f;
         sSettleFadeElapsedSec = 0f;
         sSettleFadeDurationSec = 0f;
         sCurtainAlpha = 0f;
@@ -1940,12 +2345,19 @@ public final class LockShadeController {
         sState = LockShadeState.IDLE;
 
         syncSysUiStateFlag(false);
+        // Preserve LOCKED pose on keyguard/screen-off exit so HyperPoster does not snap back to
+        // UNLOCK if LockShade tears down before KeyguardService.onStartedGoingToSleep arrives.
+        HyperPosterCompat.onLockShadeProgress(false, 0f, toKeyguard);
         notifyCompatFrame(0f, -Main.sScreenH, 0f, Main.sScreenH, 0f);
         notifyCompatState(false, currentRootView(), currentNssl(), currentPanel(), toKeyguard);
 
+        // Release 0x484C5347 external-managed isolation BEFORE host teardown so SystemUI's
+        // immediate unlocked/keyguard rebind passes are not skipped by HyperLight.
+        LockShadeMaterial.releaseSfgIsolationOnExit();
         sRestoringHost = true;
         try {
             LockShadeBackdrop.restoreDepthForeground(currentPanel());
+            LockShadeNoSink.restoreOnExit(toKeyguard);
             LockShadeLayout.onExit(toKeyguard);
             restoreHostState(restoreInstant, toKeyguard);
         } finally {
@@ -1994,6 +2406,10 @@ public final class LockShadeController {
             sCurtainAlpha = Math.max(
                     sCurtainFadeOutStart, LockShadeState.dismissCurtainAlpha(sProgress));
         } else if (sState == LockShadeState.PULLING || LockShadeState.isSettling(sState)) {
+            if (sState == LockShadeState.PULLING && sCatchWallpaperFade > 0.001f) {
+                sWallpaperFade = LockShadeState.catchReverseFadeAlpha(
+                        sProgress, sCatchWallpaperProgress, sCatchWallpaperFade);
+            }
             if (sState == LockShadeState.SETTLING_CLOSE && sProgress <= 0.001f) {
                 sCurtainAlpha = 0f;
             } else {
@@ -2064,6 +2480,9 @@ public final class LockShadeController {
                 wpAlpha,
                 curtainAlpha
         );
+        if (LockShadeBackdrop.isSuperWallpaperActive()) {
+            HyperPosterCompat.onLockShadeProgress(true, sProgress, sState == LockShadeState.OPEN);
+        }
         LockShadeLayout.onProgress(sProgress);
         notifyCompatFrame(tx, ty, notifAlpha, rootH, compatBackdropAlpha);
 
@@ -2085,16 +2504,23 @@ public final class LockShadeController {
 
     private static void onPreDrawCheck() {
         if (!LockShadeState.isActive(sState)) return;
-        boolean switching = isControlCenterSwitching() || sSwitchingToCc;
         if (!Main.screenOn() || Main.realKeyguardLocked() || Main.bouncerShown()) {
             endSession(true, "auto-exit-keyguard", true);
             return;
         }
-        long now = SystemClock.uptimeMillis();
-        boolean runHeavy = (now - sLastPreDrawMaintenanceMs) >= 120L;
+        // Fast-path skip all LockShade snap/maintenance/bottom-bar polling while Control Center
+        // is actively pulling down or overlaid on top of LockShade (60/120Hz CC animation path).
+        if (isOverlayControlCenterActive()) {
+            return;
+        }
+        boolean switching = isControlCenterSwitching() || sSwitchingToCc;
+        boolean openMaintenance = LockShadeState.shouldRunHeavyPreDrawMaintenance(sState);
+        long now = openMaintenance ? SystemClock.uptimeMillis() : 0L;
+        boolean runHeavy = openMaintenance && (now - sLastPreDrawMaintenanceMs) >= 120L;
         if (runHeavy) {
             sLastPreDrawMaintenanceMs = now;
-            if (!switching && isControlCenterAppearing()) {
+            if (LockShadeState.shouldExitLockShadeOnControlCenter(
+                    isTopRightCcPullMode(), switching, isControlCenterAppearing())) {
                 endSession(true, "auto-exit-cc", false);
                 return;
             }
@@ -2109,9 +2535,12 @@ public final class LockShadeController {
         }
         View root = currentRootView();
         if (root != null) {
-            int orient = root.getResources().getConfiguration().orientation;
-            if (sStartOrientation != Configuration.ORIENTATION_UNDEFINED && orient != sStartOrientation) {
-                onHostConfigurationChanged(root.getResources().getConfiguration());
+            if (runHeavy) {
+                Configuration cfg = root.getResources().getConfiguration();
+                int orient = cfg.orientation;
+                if (sStartOrientation != Configuration.ORIENTATION_UNDEFINED && orient != sStartOrientation) {
+                    onHostConfigurationChanged(cfg);
+                }
             }
             if (shouldSnapOpenInPreDraw(sState, sPullCapturing, switching)) {
                 for (int i = 0; i < sTranslateTargets.size(); i++) {
@@ -2154,7 +2583,170 @@ public final class LockShadeController {
             }
             LockShadeLayout.keepOemNumStateHidden();
         }
-        LockShadeLayout.onPreDrawTick();
+        if (openMaintenance) {
+            LockShadeLayout.onPreDrawTick();
+            if (!switching) {
+                syncLockShadeTopFadeMask();
+            }
+        }
+    }
+
+    /** Records the host's {@code MiuiFaceMaskInteractor} singleton for top transparency mask sync. */
+    static void noteFaceMaskInteractor(Object interactor) {
+        if (interactor != null) {
+            sFaceMaskInteractor = new WeakReference<>(interactor);
+        }
+    }
+
+    /**
+     * Pure visibility policy for the native top transparency mask
+     * ({@code KeyguardMaskFadeEffectController}).
+     */
+    public static boolean shouldShowTopFadeMask(
+            boolean shadeOpen,
+            boolean coverActive,
+            float coverPushedBlockTop,
+            Integer oemPushedClockTop) {
+        if (!shadeOpen) return false;
+        if (coverActive) {
+            return Float.isFinite(coverPushedBlockTop);
+        }
+        return oemPushedClockTop != null;
+    }
+
+    /** Syncs the native top transparency mask while unlocked LockShade is settled OPEN. */
+    private static void syncLockShadeTopFadeMask() {
+        Object fmi = sFaceMaskInteractor != null ? sFaceMaskInteractor.get() : null;
+        if (fmi == null) return;
+        boolean coverActive = com.os4.musiccover.clock.ClockCollapse.active();
+        float coverPushedTop = coverActive
+                ? com.os4.musiccover.clock.ClockCollapse.pushedTopForMask()
+                : Float.NaN;
+        Integer oemPushedTop = coverActive ? null : readOemPushedClockTop(fmi);
+        boolean wantVisible = shouldShowTopFadeMask(
+                sState == LockShadeState.OPEN, coverActive, coverPushedTop, oemPushedTop);
+        int fadeEndY = readFaceMaskInt(fmi, false);
+        applyFaceMaskStateIfChanged(fmi, fadeEndY, wantVisible);
+    }
+
+    /**
+     * Syncs the native top transparency mask on the real lockscreen when expanded cover mode
+     * pushes the cover clock upward (the OEM flow checks OEM {@code minClockBottom}, which may
+     * sit lower than the configured cover clock).
+     */
+    public static void syncRealLockscreenCoverMask(float coverPushedBlockTop) {
+        Object fmi = sFaceMaskInteractor != null ? sFaceMaskInteractor.get() : null;
+        if (fmi == null) {
+            sRealLockCoverMaskApplied = false;
+            return;
+        }
+        if (Float.isFinite(coverPushedBlockTop)) {
+            int fadeEndY = readFaceMaskInt(fmi, isFaceAuthEnabled(fmi));
+            sRealLockCoverMaskApplied = true;
+            applyFaceMaskStateIfChanged(fmi, fadeEndY, true);
+        } else if (sRealLockCoverMaskApplied) {
+            sRealLockCoverMaskApplied = false;
+            if (readOemPushedClockTop(fmi) == null) {
+                int fadeEndY = readFaceMaskInt(fmi, isFaceAuthEnabled(fmi));
+                applyFaceMaskStateIfChanged(fmi, fadeEndY, false);
+            }
+        }
+    }
+
+    private static void resetTopFadeMaskOnExit() {
+        if (!sLastTopMaskVisible && !sRealLockCoverMaskApplied) return;
+        sRealLockCoverMaskApplied = false;
+        Object fmi = sFaceMaskInteractor != null ? sFaceMaskInteractor.get() : null;
+        if (fmi != null) {
+            int fadeEndY = readFaceMaskInt(fmi, false);
+            applyFaceMaskStateIfChanged(fmi, fadeEndY, false);
+        } else {
+            sLastTopMaskVisible = false;
+            sLastTopMaskFadeEndY = Integer.MIN_VALUE;
+        }
+    }
+
+    private static Integer readOemPushedClockTop(Object fmi) {
+        try {
+            if (sFaceMaskClockInteractorField == null) {
+                sFaceMaskClockInteractorField =
+                        LockShadeReflection.findField(fmi.getClass(), "keyguardClockNotifInteractor");
+            }
+            Object clockIt = sFaceMaskClockInteractorField != null
+                    ? sFaceMaskClockInteractorField.get(fmi)
+                    : null;
+            if (clockIt == null) return null;
+            if (sClockTopPushedFlowField == null) {
+                sClockTopPushedFlowField =
+                        LockShadeReflection.findField(clockIt.getClass(), "clockTopPushedByNotifFlow");
+            }
+            Object flow = sClockTopPushedFlowField != null
+                    ? sClockTopPushedFlowField.get(clockIt)
+                    : null;
+            if (flow == null) return null;
+            Object val = LockShadeReflection.callOrNull(flow, "getValue");
+            return val instanceof Integer ? (Integer) val : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isFaceAuthEnabled(Object fmi) {
+        try {
+            Object lazy = LockShadeReflection.getObj(fmi, "faceUnlockManagerLazy");
+            Object mgr = lazy != null ? LockShadeReflection.callOrNull(lazy, "get") : null;
+            Object res = mgr != null ? LockShadeReflection.callOrNull(mgr, "isFaceAuthEnabled") : null;
+            return Boolean.TRUE.equals(res);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int readFaceMaskInt(Object fmi, boolean withFace) {
+        try {
+            if (withFace) {
+                if (sFaceMaskFaceFadeEndYField == null) {
+                    sFaceMaskFaceFadeEndYField =
+                            LockShadeReflection.findField(fmi.getClass(), "faceFadeEndY");
+                }
+                if (sFaceMaskFaceFadeEndYField != null) {
+                    return sFaceMaskFaceFadeEndYField.getInt(fmi);
+                }
+            }
+            if (sFaceMaskNoFaceFadeEndYField == null) {
+                sFaceMaskNoFaceFadeEndYField =
+                        LockShadeReflection.findField(fmi.getClass(), "noFaceFadeEndY");
+            }
+            if (sFaceMaskNoFaceFadeEndYField != null) {
+                return sFaceMaskNoFaceFadeEndYField.getInt(fmi);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static void applyFaceMaskStateIfChanged(Object fmi, int fadeEndY, boolean visible) {
+        if (visible == sLastTopMaskVisible && fadeEndY == sLastTopMaskFadeEndY) return;
+        try {
+            if (sFaceMaskStateField == null) {
+                sFaceMaskStateField = LockShadeReflection.findField(fmi.getClass(), "_maskState");
+            }
+            Object stateFlow = sFaceMaskStateField != null ? sFaceMaskStateField.get(fmi) : null;
+            if (stateFlow == null) return;
+            if (sMaskStateCtor == null) {
+                Class<?> stateCls = Class.forName(
+                        "com.miui.interfaces.keyguard.IFaceMaskInteractor$MaskState",
+                        false,
+                        fmi.getClass().getClassLoader());
+                sMaskStateCtor = stateCls.getDeclaredConstructor(int.class, boolean.class);
+                sMaskStateCtor.setAccessible(true);
+            }
+            Object maskState = sMaskStateCtor.newInstance(fadeEndY, visible);
+            LockShadeReflection.callOrNull(stateFlow, "setValue", maskState);
+            sLastTopMaskVisible = visible;
+            sLastTopMaskFadeEndY = fadeEndY;
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void snapshotHostState(Object panel, View root, View nssl) {
@@ -2239,6 +2831,7 @@ public final class LockShadeController {
             sSaved.ambientIsFlinging = LockShadeReflection.getBoolOr(amb, "mIsFlinging", false);
             sSaved.ambientFlingRequired = LockShadeReflection.getBoolOr(
                     amb, "mIsFlingRequiredAfterLockScreenSwipeUp", false);
+            sSaved.ambientPanelAppeared = LockShadeReflection.getBoolOr(amb, "panelAppeared", false);
         }
 
         Object flow = resolveRepoShowingFlow(panel, nssl);
@@ -2285,11 +2878,14 @@ public final class LockShadeController {
             LockShadeReflection.setFloat(amb, "mOverScrollBottomAmount", 0f);
             LockShadeReflection.setBool(amb, "mIsFlinging", false);
             LockShadeReflection.setBool(amb, "mIsFlingRequiredAfterLockScreenSwipeUp", false);
+            LockShadeReflection.setBool(amb, "panelAppeared", true);
             Float topPad = LockShadeReflection.getFloat(amb, "mTopPadding");
             if (topPad != null && topPad > 0f) {
                 LockShadeReflection.setFloat(amb, "mStackY", topPad);
             }
         }
+        clearPendingNsslEntryAnimations(nssl);
+        clearResidualPanelAnimState(nssl);
 
         // Do NOT invoke expandCtrl.setVisible$2(true) / setAppearance(true) during beginSession:
         // calling those methods at progress=0 triggers OEM's unlocked panel appearance/empty-shade
@@ -2372,11 +2968,18 @@ public final class LockShadeController {
         }
 
         Object expandCtrl = currentExpandController();
-        if (expandCtrl != null && !locked) {
-            boolean vis = sSaved.hasExpandVis && sSaved.expandVisible;
-            boolean app = sSaved.hasExpandVis && sSaved.expandAppearance;
-            LockShadeReflection.callOrNull(expandCtrl, "setVisible$2", Boolean.valueOf(vis));
-            LockShadeReflection.callOrNull(expandCtrl, "setAppearance", Boolean.valueOf(app));
+        if (expandCtrl != null) {
+            if (!locked) {
+                boolean vis = sSaved.hasExpandVis && sSaved.expandVisible;
+                boolean app = sSaved.hasExpandVis && sSaved.expandAppearance;
+                LockShadeReflection.callOrNull(expandCtrl, "setVisible$2", Boolean.valueOf(vis));
+                LockShadeReflection.callOrNull(expandCtrl, "setAppearance", Boolean.valueOf(app));
+            } else {
+                // Quietly clear spoofed unlocked-panel flags so real keyguard never wakes with
+                // NotificationPanelExpandController stuck visible/appearing.
+                LockShadeReflection.setBool(expandCtrl, "visible", false);
+                LockShadeReflection.setBool(expandCtrl, "appearance", false);
+            }
         }
 
         if (nssl != null) {
@@ -2402,6 +3005,8 @@ public final class LockShadeController {
             }
             if (!locked) {
                 resetNotifContainerViewModelOnExit(inj);
+            } else {
+                cancelNotifContainerViewModelAnimationsOnKeyguard(inj);
             }
             LockShadeReflection.callOrNull(nssl, "setStatusBarState", restoreBarState);
             if (locked) {
@@ -2433,6 +3038,7 @@ public final class LockShadeController {
                 LockShadeReflection.setBool(amb, "mIsFlinging", false);
                 LockShadeReflection.setBool(amb, "mIsFlingRequiredAfterLockScreenSwipeUp", false);
                 LockShadeReflection.setFloat(amb, "mExpandingVelocity", 0f);
+                LockShadeReflection.setBool(amb, "panelAppeared", true);
             } else {
                 LockShadeReflection.setFloat(amb, "mHideAmount", sSaved.ambientHideAmount);
                 LockShadeReflection.setFloat(amb, "mExpansionFraction", sSaved.ambientExpansionFraction);
@@ -2444,6 +3050,7 @@ public final class LockShadeController {
                 LockShadeReflection.setFloat(amb, "mExpandingVelocity", 0f);
                 LockShadeReflection.setBool(amb, "mIsFlinging", sSaved.ambientIsFlinging);
                 LockShadeReflection.setBool(amb, "mIsFlingRequiredAfterLockScreenSwipeUp", sSaved.ambientFlingRequired);
+                LockShadeReflection.setBool(amb, "panelAppeared", sSaved.ambientPanelAppeared);
             }
         }
 
@@ -2505,15 +3112,6 @@ public final class LockShadeController {
         sSaved.views.clear();
         sSaved.shadeWindowBg = null;
         sSaved.hasShadeWindowBg = false;
-        sTranslateTargets.clear();
-        sTranslateBaseTx.clear();
-        sRevealTargets.clear();
-        sRevealHasTranslateAncestor.clear();
-        sScrimViews.clear();
-        sCachedNotifContainer = null;
-        sCachedDismissView = null;
-        sNsslHasTranslateAncestor = false;
-        sNcHasTranslateAncestor = false;
 
         if (root != null) {
             if (!locked) {
@@ -2614,15 +3212,10 @@ public final class LockShadeController {
                 if (!Gen.live() || !enabled() || sState != LockShadeState.IDLE) return;
                 View root = currentRootView();
                 if (root != null && root.getContext() != null) {
-                    boolean land = root.getResources().getConfiguration().orientation
-                            == Configuration.ORIENTATION_LANDSCAPE;
-                    if (!land) {
-                        LockShadeBackdrop.prewarmCurtain(
-                                root.getContext(), sConfig, currentShadeWindowView(root), root,
-                                readDeviceCornerRadius(currentPanel()));
-                    } else {
-                        LockShadeBackdrop.prewarm(root.getContext(), sConfig, land);
-                    }
+                    LockShadeBackdrop.prewarmCurtain(
+                            root.getContext(), sConfig, currentShadeWindowView(root), root,
+                            readDeviceCornerRadius(currentPanel()));
+                    LockShadeLayout.prewarmBottomBar(root);
                 }
             }, 1500L);
         }
@@ -2727,6 +3320,34 @@ public final class LockShadeController {
         return cached;
     }
 
+    private static boolean hasValidHostViewsCache(Object panel, View root, View nssl, long now) {
+        if (sHostViewsCollectedAtMs <= 0L || (now - sHostViewsCollectedAtMs) > HOST_VIEWS_CACHE_TTL_MS) {
+            return false;
+        }
+        if (sTranslateTargets.isEmpty() || sTranslateTargets.get(0) != root) {
+            return false;
+        }
+        Object cachedPanel = sHostViewsPanelRef != null ? sHostViewsPanelRef.get() : null;
+        View cachedNssl = sHostViewsNsslRef != null ? sHostViewsNsslRef.get() : null;
+        if (cachedPanel != panel || cachedNssl != nssl) {
+            return false;
+        }
+        for (int i = 0; i < sTranslateTargets.size(); i++) {
+            View v = sTranslateTargets.get(i);
+            if (v == null || !v.isAttachedToWindow()) return false;
+        }
+        return true;
+    }
+
+    private static void ensureHostViewsCollected(Object panel, View root, View nssl) {
+        long now = SystemClock.uptimeMillis();
+        if (hasValidHostViewsCache(panel, root, nssl, now)) {
+            refreshTranslateBaseTx();
+            return;
+        }
+        collectHostViews(panel, root, nssl);
+    }
+
     private static void collectHostViews(Object panel, View root, View nssl) {
         sTranslateTargets.clear();
         sTranslateBaseTx.clear();
@@ -2809,6 +3430,8 @@ public final class LockShadeController {
         if (shadeWin != null) {
             scanScrimViews(shadeWin, 0, root);
         }
+        sHostViewsPanelRef = new WeakReference<>(panel);
+        sHostViewsNsslRef = new WeakReference<>(nssl);
         sHostViewsCollectedAtMs = SystemClock.uptimeMillis();
     }
 
@@ -3406,7 +4029,24 @@ public final class LockShadeController {
 
     // ------------------------------------------------------------------ Guards & Compat
 
+    public static boolean hasResidualLockShadeState() {
+        return LockShadeState.needsKeyguardCleanup(
+                sState,
+                sSpoofingKeyguard,
+                sSaved.valid,
+                sPullCapturing,
+                sTopRightCcPulling,
+                sNativeSwitchDragging,
+                sInsetsOverrideActive,
+                sForcePluginOpenApplied);
+    }
+
     public static void onRealKeyguardShown(String reason) {
+        // Immediately invalidate cached keyguard state and stop spoofing even if called from a
+        // non-main thread (e.g. KeyguardViewMediator#showKeyguard) so LockShadeHooks cannot
+        // intercept keyguard setup during the main-thread post window.
+        Main.forgetSysReads();
+        sSpoofingKeyguard = false;
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Gen.post(() -> onRealKeyguardShown(reason));
             return;
@@ -3414,11 +4054,15 @@ public final class LockShadeController {
         Main.forgetSysReads();
         if (sState != LockShadeState.IDLE || sSpoofingKeyguard || sSaved.valid) {
             endSession(true, reason, true);
+        } else if (hasResidualLockShadeState()) {
+            clearResidualStateForKeyguard(reason);
         }
     }
 
     /** Called immediately on screen-off / AOD entry so LockShade never restores unlocked snapshots over AOD. */
     public static void onScreenOff() {
+        Main.forgetSysReads();
+        sSpoofingKeyguard = false;
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Gen.post(LockShadeController::onScreenOff);
             return;
@@ -3426,13 +4070,56 @@ public final class LockShadeController {
         Main.forgetSysReads();
         if (sState != LockShadeState.IDLE || sSpoofingKeyguard || sSaved.valid) {
             endSession(true, "screen-off", true);
+        } else if (hasResidualLockShadeState()) {
+            clearResidualStateForKeyguard("screen-off");
         }
+    }
+
+    /** Called on wake onto the real keyguard to guarantee no residual touch/insets override survives sleep. */
+    public static void onWakeToKeyguard() {
+        Main.forgetSysReads();
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Gen.post(LockShadeController::onWakeToKeyguard);
+            return;
+        }
+        if (!Main.realKeyguardLocked()) return;
+        if (hasResidualLockShadeState()) {
+            onRealKeyguardShown("wake-keyguard");
+        }
+    }
+
+    private static void clearResidualStateForKeyguard(String reason) {
+        sSpoofingKeyguard = false;
+        boolean hadInsetsOverride = stopTouchableInsetsOverride(false);
+        sTouchableReleasedForDismiss = false;
+        clearPullCapture();
+        clearTopRightCcPull();
+        sSwitchingToCc = false;
+        sNativeSwitchDragging = false;
+        sNativeSwitchCandidate = false;
+        LockShadeTouch.resetTracking();
+        if (sForcePluginOpenApplied) {
+            setForcePluginOpen(false, true);
+        } else if (hadInsetsOverride) {
+            applyWindowLayoutParamsOnce();
+        }
+        syncSysUiStateFlag(false);
+        HyperPosterCompat.onLockShadeProgress(false, 0f, true);
+        LockShadeBackdrop.hide(false);
+        ViewGroup shadeWin = currentShadeWindowView(currentRootView());
+        if (shadeWin != null && hadInsetsOverride) {
+            shadeWin.requestLayout();
+            shadeWin.invalidate();
+        }
+        Xp.log(TAG + "cleared residual lockshade state for keyguard (" + reason + ")");
     }
 
     public static void onOemPanelExpansionAttempt(float expandedHeightOrFraction) {
         if (expandedHeightOrFraction > 0.02f && sState != LockShadeState.IDLE
-                && isControlCenterAppearing()
-                && !isControlCenterSwitching() && !sSwitchingToCc && !sNativeSwitchDragging) {
+                && LockShadeState.shouldExitLockShadeOnControlCenter(
+                        isTopRightCcPullMode(),
+                        isControlCenterSwitching() || sSwitchingToCc || sNativeSwitchDragging,
+                        isControlCenterAppearing())) {
             endSession(true, "control-center");
         }
     }
@@ -3442,6 +4129,10 @@ public final class LockShadeController {
         sLastConflictCheckMs = 0L;
         sLastUseCcCheckMs = 0L;
         if (sState != LockShadeState.IDLE) {
+            if (isBlockedByPhoneLandscape()) {
+                endSession(true, "phone-landscape-config");
+                return;
+            }
             View root = currentRootView();
             if (root != null) {
                 boolean landscape = root.getResources().getConfiguration().orientation
@@ -3454,6 +4145,9 @@ public final class LockShadeController {
                 LockShadeBackdrop.updateFrame(root.getContext(), sConfig, sState, sProgress, rootH, corner,
                         currentShadeWindowView(root), root, sSwitchFade,
                         wpAlpha, LockShadeState.clamp01(sCurtainAlpha));
+                if (LockShadeBackdrop.isSuperWallpaperActive()) {
+                    HyperPosterCompat.onLockShadeProgress(true, sProgress, sState == LockShadeState.OPEN);
+                }
                 LockShadeMaterial.syncAll(currentNotificationContainer(), currentNssl(), true);
             }
         }
@@ -3546,11 +4240,16 @@ public final class LockShadeController {
      * forwarding left-side status-bar pulls to the notification shade.
      */
     public static boolean isControlCenterAppearing() {
-        Boolean appearance = readControlCenterAppearance();
-        if (appearance != null) {
-            return appearance;
+        long now = SystemClock.uptimeMillis();
+        long cachedAt = sCcAppearingCachedAtMs;
+        if (cachedAt != 0L && (now - cachedAt) < CC_STATE_CACHE_TTL_MS) {
+            return sCcAppearingCachedVal;
         }
-        return isControlCenterExpanded();
+        Boolean appearance = readControlCenterAppearance();
+        boolean res = appearance != null ? appearance : isControlCenterExpanded();
+        sCcAppearingCachedVal = res;
+        sCcAppearingCachedAtMs = now;
+        return res;
     }
 
     private static Boolean readControlCenterAppearance() {
@@ -3746,11 +4445,202 @@ public final class LockShadeController {
         est.addSample(curY, ev.getEventTime());
     }
 
+    private static void clearPendingNsslEntryAnimations(View nssl) {
+        if (nssl == null) return;
+        try {
+            Object scroller = LockShadeReflection.getObj(nssl, "mScroller");
+            if (scroller != null) {
+                LockShadeReflection.callOrNull(scroller, "abortAnimation");
+            }
+        } catch (Throwable ignored) {
+        }
+        suppressNsslChildrenAnimation(nssl);
+    }
+
+    /**
+     * Suppresses {@code NotificationStackScrollLayout#updateChildren()} row animations while
+     * LockShade is sliding in/out so notifications land directly in their final flat-list pose
+     * without playing the OEM {@code notifCountChange} expand animation.
+     */
+    static void suppressNsslChildrenAnimation(Object nsslObj) {
+        if (nsslObj == null) return;
+        LockShadeReflection.setBool(nsslObj, "mTopPaddingNeedsAnimation", false);
+        LockShadeReflection.setBool(nsslObj, "mAnimateNextTopPaddingChange", false);
+        LockShadeReflection.setBool(nsslObj, "mGoToFullShadeNeedsAnimation", false);
+        LockShadeReflection.setBool(nsslObj, "mHideSensitiveNeedsAnimation", false);
+        LockShadeReflection.setBool(nsslObj, "mNeedsAnimation", false);
+        try {
+            Object stateAnim = LockShadeReflection.getObj(nsslObj, "mStateAnimator");
+            if (stateAnim != null
+                    && Boolean.TRUE.equals(LockShadeReflection.callOrNull(stateAnim, "isRunning"))) {
+                LockShadeReflection.callOrNull(stateAnim, "cancelAllAnimations");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static volatile boolean sPanelAnimStatesResolved;
+    private static Object sPanelAnimStateExpandInit;
+    private static Object sPanelAnimStateSlideIn;
+    private static Object sPanelAnimStateAppeared;
+
+    /**
+     * Pure neutrality check for OEM {@code MiuiPanelAnimValueObjectImpl}:
+     * {@code STATE_PANEL_APPEARED} uses {@code 1f} for scale/alpha/expandTransX/expandTransY,
+     * while {@code STATE_EXPAND_INIT} and {@code STATE_SLIDE_IN} use {@code 0f} for
+     * bigTransY/smallTransY/slideTransX.
+     */
+    public static boolean isPanelAnimNonNeutral(
+            boolean visRunning,
+            boolean expRunning,
+            float scale,
+            float alpha,
+            float expandTransX,
+            float expandTransY,
+            float bigTransY,
+            float smallTransY,
+            float slideTransX) {
+        return visRunning || expRunning
+                || Math.abs(scale - 1f) > 0.001f
+                || Math.abs(alpha - 1f) > 0.001f
+                || Math.abs(expandTransX - 1f) > 0.001f
+                || Math.abs(expandTransY - 1f) > 0.001f
+                || Math.abs(bigTransY) > 0.5f
+                || Math.abs(smallTransY) > 0.5f
+                || Math.abs(slideTransX) > 0.5f;
+    }
+
+    private static void ensurePanelAnimStatesResolved(Class<?> animCls) {
+        if (sPanelAnimStatesResolved || animCls == null) return;
+        sPanelAnimStatesResolved = true;
+        try {
+            sPanelAnimStateExpandInit = LockShadeReflection.getStaticObj(animCls, "STATE_EXPAND_INIT");
+            sPanelAnimStateSlideIn = LockShadeReflection.getStaticObj(animCls, "STATE_SLIDE_IN");
+            sPanelAnimStateAppeared = LockShadeReflection.getStaticObj(animCls, "STATE_PANEL_APPEARED");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Strips residual stock NC {@code MiuiPanelAnimValueObjectImpl} (Folme type {@code 11018})
+     * scale/alpha/translation offsets from visible NSSL rows before LockShade reveals them so no
+     * half-hidden/scaled-down frame or staggered expand spring ever flashes on pull-down.
+     */
+    private static void clearResidualPanelAnimState(View nssl) {
+        if (!(nssl instanceof ViewGroup)) return;
+        ViewGroup vg = (ViewGroup) nssl;
+        int n = vg.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View child = vg.getChildAt(i);
+            if (child == null || child.getVisibility() == View.GONE) continue;
+            boolean dirty = false;
+            try {
+                Object evInj = LockShadeReflection.callOrNull(child, "getInjector");
+                Object animObj = evInj != null ? LockShadeReflection.getObj(evInj, "animator") : null;
+                if (animObj != null) {
+                    boolean visRunning = LockShadeReflection.getBoolOr(animObj, "isVisibleAnimRunning", false);
+                    boolean expRunning = LockShadeReflection.getBoolOr(animObj, "isExpandAnimRunning", false);
+                    Float sc = LockShadeReflection.getFloat(animObj, "expandScale");
+                    Float al = LockShadeReflection.getFloat(animObj, "expandAlpha");
+                    Float tx = LockShadeReflection.getFloat(animObj, "expandTransX");
+                    Float ty = LockShadeReflection.getFloat(animObj, "expandTransY");
+                    Float bigTy = LockShadeReflection.getFloat(animObj, "bigTransY");
+                    Float smallTy = LockShadeReflection.getFloat(animObj, "smallTransY");
+                    Float sl = LockShadeReflection.getFloat(animObj, "slideTransX");
+                    boolean nonNeutral = isPanelAnimNonNeutral(
+                            visRunning,
+                            expRunning,
+                            sc != null ? sc : 1f,
+                            al != null ? al : 1f,
+                            tx != null ? tx : 1f,
+                            ty != null ? ty : 1f,
+                            bigTy != null ? bigTy : 0f,
+                            smallTy != null ? smallTy : 0f,
+                            sl != null ? sl : 0f);
+                    if (nonNeutral) {
+                        ensurePanelAnimStatesResolved(animObj.getClass());
+                        Object folme = LockShadeReflection.getObj(animObj, "folme");
+                        if (folme != null) {
+                            LockShadeReflection.callOrNull(folme, "cancel");
+                            if (sPanelAnimStateExpandInit != null) {
+                                LockShadeReflection.callOrNull(folme, "setTo", sPanelAnimStateExpandInit);
+                            }
+                            if (sPanelAnimStateSlideIn != null) {
+                                LockShadeReflection.callOrNull(folme, "setTo", sPanelAnimStateSlideIn);
+                            }
+                            if (sPanelAnimStateAppeared != null) {
+                                LockShadeReflection.callOrNull(folme, "setTo", sPanelAnimStateAppeared);
+                            }
+                        }
+                        LockShadeReflection.setBool(animObj, "isVisibleAnimRunning", false);
+                        LockShadeReflection.setBool(animObj, "isExpandAnimRunning", false);
+                        LockShadeReflection.setFloat(animObj, "expandScale", 1f);
+                        LockShadeReflection.setFloat(animObj, "expandAlpha", 1f);
+                        LockShadeReflection.setFloat(animObj, "expandTransX", 1f);
+                        LockShadeReflection.setFloat(animObj, "expandTransY", 1f);
+                        LockShadeReflection.setFloat(animObj, "bigTransY", 0f);
+                        LockShadeReflection.setFloat(animObj, "smallTransY", 0f);
+                        LockShadeReflection.setFloat(animObj, "slideTransX", 0f);
+                        LockShadeReflection.callOrNull(animObj, "scheduleUpdate");
+                        dirty = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Object vs = LockShadeReflection.callOrNull(child, "getViewState");
+                Object vsInj = vs != null ? LockShadeReflection.getObj(vs, "mInjector") : null;
+                Object mapObj = vsInj != null ? LockShadeReflection.getObj(vsInj, "folmeValueMap") : null;
+                if (mapObj instanceof android.util.SparseArray<?>) {
+                    android.util.SparseArray<?> sa = (android.util.SparseArray<?>) mapObj;
+                    int idx = sa.indexOfKey(11018);
+                    if (idx >= 0) {
+                        sa.removeAt(idx);
+                        dirty = true;
+                    }
+                }
+                if (dirty && vs != null) {
+                    LockShadeReflection.callOrNull(vs, "applyToView", child);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static void syncExpandControllerFields() {
         Object expandCtrl = currentExpandController();
         if (expandCtrl == null) return;
         LockShadeReflection.setBool(expandCtrl, "visible", true);
         LockShadeReflection.setBool(expandCtrl, "appearance", true);
+    }
+
+    /**
+     * Cancels transient drag/animation flags on {@code NotificationContainerViewModel} when exiting
+     * LockShade directly into the real keyguard, without clearing keyguard notification visibility.
+     */
+    private static void cancelNotifContainerViewModelAnimationsOnKeyguard(Object nsslCtrlInj) {
+        if (nsslCtrlInj == null) return;
+        Object vm = resolveLazyOrProvider(LockShadeReflection.getObj(nsslCtrlInj, "notifContainerViewModel"));
+        if (vm == null) return;
+        try {
+            Object del1 = LockShadeReflection.getObj(vm, "$$delegate_1");
+            if (del1 != null) {
+                Object folme = LockShadeReflection.callOrNull(del1, "folme");
+                if (folme != null) LockShadeReflection.callOrNull(folme, "cancel");
+                Object animFlow = LockShadeReflection.getObj(del1, "_isNumStateAnimating");
+                if (animFlow != null) LockShadeReflection.callOrNull(animFlow, "setValue", Boolean.FALSE);
+                Object alphaFlow = LockShadeReflection.getObj(del1, "_numStateAlpha");
+                if (alphaFlow != null) LockShadeReflection.callOrNull(alphaFlow, "setValue", 1.0f);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object over = LockShadeReflection.getObj(vm, "_overScrollAmount");
+            if (over != null) LockShadeReflection.callOrNull(over, "setValue", 0f);
+            Object dragged = LockShadeReflection.getObj(vm, "_isBeingDraggedOrAnimating");
+            if (dragged != null) LockShadeReflection.callOrNull(dragged, "setValue", Boolean.FALSE);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -3897,6 +4787,10 @@ public final class LockShadeController {
         return currentAmbientState();
     }
 
+    static Object currentNsslControllerInjectorObj() {
+        return sNsslControllerInjector != null ? sNsslControllerInjector.get() : null;
+    }
+
     public static View currentRootView() {
         return sRootView != null ? sRootView.get() : null;
     }
@@ -3914,9 +4808,94 @@ public final class LockShadeController {
         return LockShadeBackdrop.footerSlot();
     }
 
+    private static boolean readSystemTabletFlag() {
+        Boolean cached = sSystemTabletFlag;
+        if (cached != null) return cached;
+        boolean tablet = false;
+        try {
+            Class<?> miuiBuild = Class.forName("miui.os.Build");
+            Field f = miuiBuild.getDeclaredField("IS_TABLET");
+            f.setAccessible(true);
+            tablet = f.getBoolean(null);
+        } catch (Throwable ignored) {
+        }
+        if (!tablet) {
+            try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                Method get = sp.getMethod("get", String.class, String.class);
+                Object raw = get.invoke(null, "ro.build.characteristics", "");
+                if (raw instanceof String && LockShadeState.hasTabletCharacteristic((String) raw)) {
+                    tablet = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        sSystemTabletFlag = tablet;
+        return tablet;
+    }
+
+    private static boolean isLandscapeByDimensions(View root) {
+        if (root != null && root.getWidth() > 0 && root.getHeight() > 0) {
+            return root.getWidth() > root.getHeight();
+        }
+        return Main.sScreenW > 0 && Main.sScreenH > 0 && Main.sScreenW > Main.sScreenH;
+    }
+
+    /**
+     * True when the device is a phone currently in landscape orientation and the reserved
+     * {@link LockShadeConfig#phoneLandscapeEnabled} switch is off.
+     */
+    public static boolean isBlockedByPhoneLandscape() {
+        return isBlockedByPhoneLandscape(null);
+    }
+
+    private static boolean isBlockedByPhoneLandscape(Configuration overrideCfg) {
+        LockShadeConfig cfg = sConfig;
+        if (cfg != null && cfg.phoneLandscapeEnabled) return false;
+        View root = currentRootView();
+        Configuration config = overrideCfg;
+        if (config == null && root != null && root.getResources() != null) {
+            config = root.getResources().getConfiguration();
+        }
+        if (config == null && Main.sAppCtx != null && Main.sAppCtx.getResources() != null) {
+            config = Main.sAppCtx.getResources().getConfiguration();
+        }
+        boolean landscape = false;
+        int smallestWidthDp = 0;
+        if (config != null) {
+            if (config.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                landscape = true;
+            } else if (config.orientation == Configuration.ORIENTATION_UNDEFINED) {
+                landscape = isLandscapeByDimensions(root);
+            }
+            smallestWidthDp = config.smallestScreenWidthDp;
+        } else {
+            landscape = isLandscapeByDimensions(root);
+        }
+        if (!landscape) return false;
+        boolean isTablet = LockShadeState.isTabletFormFactor(readSystemTabletFlag(), smallestWidthDp);
+        return LockShadeState.shouldBlockForPhoneLandscape(false, true, isTablet);
+    }
+
+    public static boolean isScreenLandscape() {
+        View root = currentRootView();
+        return root != null && root.getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
     public static void onHostConfigurationChanged(Configuration newConfig) {
-        if (!LockShadeState.isActive(sState)) return;
         sHostViewsCollectedAtMs = 0L;
+        sHostViewsPanelRef = null;
+        sHostViewsNsslRef = null;
+        if (isBlockedByPhoneLandscape(newConfig)) {
+            if (sState != LockShadeState.IDLE) {
+                endSession(true, "phone-landscape");
+            }
+            return;
+        }
+        if (!LockShadeState.isActive(sState)) return;
+        sCachedPanelBorder = null;
+        sCachedBorderWidth = 0;
         LockShadeHooks.invalidateLayoutIndexSyncCache();
         View root = currentRootView();
         if (root == null) return;
@@ -3928,6 +4907,7 @@ public final class LockShadeController {
         LockShadeBackdrop.show(root.getContext(), sConfig, landscape, readDeviceCornerRadius(currentPanel()),
                 currentShadeWindowView(root), root);
         notifyCompatState(true, root, currentNssl(), currentPanel());
+        LockShadeNoSink.onConfigurationChanged();
         LockShadeLayout.onConfigurationChanged(newConfig);
         refreshTranslateBaseTx();
         applyProgress(sProgress);
@@ -3988,29 +4968,42 @@ public final class LockShadeController {
         }
     }
 
-    private static void startTouchableInsetsOverride(ViewGroup shadeWin, boolean applyNow) {
-        if (shadeWin == null || !shadeWin.isAttachedToWindow()) return;
-        View existing = sInsetsWindowRef != null ? sInsetsWindowRef.get() : null;
-        if (sInsetsOverrideActive && existing == shadeWin) {
-            if (applyNow) {
-                Object wc = currentWindowController();
-                if (wc != null) LockShadeReflection.callOrNull(wc, "applyWindowLayoutParams");
-            }
-            return;
+    private static void applyWindowLayoutParamsOnce() {
+        Object wc = currentWindowController();
+        if (wc != null) LockShadeReflection.callOrNull(wc, "applyWindowLayoutParams");
+    }
+
+    private static Object obtainInsetsListenerProxy(ClassLoader cl) throws Throwable {
+        if (sReusableInsetsProxy != null
+                && sInsetsProxyClassLoader == cl
+                && sInsetsListenerClass != null
+                && sVtoAddInsetsMethod != null
+                && sVtoRemoveInsetsMethod != null) {
+            return sReusableInsetsProxy;
         }
-        stopTouchableInsetsOverride();
-        ClassLoader cl = shadeWin.getClass().getClassLoader();
-        if (!resolveInsetsReflection(cl)) return;
-        try {
-            Class<?> listenerCls = Class.forName(
-                    "android.view.ViewTreeObserver$OnComputeInternalInsetsListener", false, cl);
-            Object proxy = Proxy.newProxyInstance(cl, new Class<?>[]{listenerCls}, (p, method, args) -> {
-                String name = method.getName();
-                if ("onComputeInternalInsets".equals(name) && args != null && args.length == 1) {
-                    if (Gen.live() && LockShadeState.isActive(sState)) {
-                        Object info = args[0];
+        Class<?> listenerCls = Class.forName(
+                "android.view.ViewTreeObserver$OnComputeInternalInsetsListener", false, cl);
+        Method addMethod = ViewTreeObserver.class.getMethod("addOnComputeInternalInsetsListener", listenerCls);
+        Method removeMethod = ViewTreeObserver.class.getMethod("removeOnComputeInternalInsetsListener", listenerCls);
+        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[]{listenerCls}, (p, method, args) -> {
+            String name = method.getName();
+            if ("onComputeInternalInsets".equals(name) && args != null && args.length == 1) {
+                if (Gen.live()) {
+                    Object info = args[0];
+                    if (Main.realKeyguardLocked()) {
+                        // Never write an empty touchable region onto the real lockscreen window.
+                        if (info != null && sInsetsSetMethod != null) {
+                            try {
+                                sInsetsSetMethod.invoke(info, sInsetsFrameVal);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (hasResidualLockShadeState()) {
+                            Gen.post(() -> onRealKeyguardShown("insets-guard"));
+                        }
+                    } else if (LockShadeState.isActive(sState)) {
                         boolean release = LockShadeState.shouldReleaseTouchableOnDismiss(
-                                sState, sProgress, sTarget);
+                                sState, sProgress, sTarget, false);
                         if (info != null && sInsetsSetMethod != null) {
                             try {
                                 if (!release) {
@@ -4025,22 +5018,43 @@ public final class LockShadeController {
                             }
                         }
                     }
-                    return null;
                 }
-                if ("hashCode".equals(name)) return System.identityHashCode(p);
-                if ("equals".equals(name)) return args != null && args.length == 1 && args[0] == p;
-                if ("toString".equals(name)) return "MCLockShadeInternalInsets";
                 return null;
-            });
+            }
+            if ("hashCode".equals(name)) return System.identityHashCode(p);
+            if ("equals".equals(name)) return args != null && args.length == 1 && args[0] == p;
+            if ("toString".equals(name)) return "MCLockShadeInternalInsets";
+            return null;
+        });
+        sInsetsProxyClassLoader = cl;
+        sInsetsListenerClass = listenerCls;
+        sVtoAddInsetsMethod = addMethod;
+        sVtoRemoveInsetsMethod = removeMethod;
+        sReusableInsetsProxy = proxy;
+        return proxy;
+    }
+
+    private static void startTouchableInsetsOverride(ViewGroup shadeWin, boolean applyNow) {
+        if (shadeWin == null || !shadeWin.isAttachedToWindow()) return;
+        View existing = sInsetsWindowRef != null ? sInsetsWindowRef.get() : null;
+        if (sInsetsOverrideActive && existing == shadeWin) {
+            if (applyNow) {
+                applyWindowLayoutParamsOnce();
+            }
+            return;
+        }
+        stopTouchableInsetsOverride(false);
+        ClassLoader cl = shadeWin.getClass().getClassLoader();
+        if (!resolveInsetsReflection(cl)) return;
+        try {
+            Object proxy = obtainInsetsListenerProxy(cl);
             ViewTreeObserver vto = shadeWin.getViewTreeObserver();
             if (vto != null && vto.isAlive()) {
-                ViewTreeObserver.class.getMethod("addOnComputeInternalInsetsListener", listenerCls)
-                        .invoke(vto, proxy);
+                sVtoAddInsetsMethod.invoke(vto, proxy);
                 sInsetsWindowRef = new WeakReference<>(shadeWin);
                 sInsetsListenerProxy = proxy;
                 sInsetsOverrideActive = true;
-                Object wc = currentWindowController();
-                if (wc != null) LockShadeReflection.callOrNull(wc, "applyWindowLayoutParams");
+                applyWindowLayoutParamsOnce();
             }
         } catch (Throwable ignored) {
             sInsetsOverrideActive = false;
@@ -4048,6 +5062,10 @@ public final class LockShadeController {
     }
 
     private static void stopTouchableInsetsOverride() {
+        stopTouchableInsetsOverride(true);
+    }
+
+    private static boolean stopTouchableInsetsOverride(boolean applyLayout) {
         View v = sInsetsWindowRef != null ? sInsetsWindowRef.get() : null;
         Object proxy = sInsetsListenerProxy;
         boolean wasActive = sInsetsOverrideActive;
@@ -4056,21 +5074,25 @@ public final class LockShadeController {
         sInsetsOverrideActive = false;
         if (wasActive && v != null && proxy != null) {
             try {
-                ClassLoader cl = v.getClass().getClassLoader();
-                Class<?> listenerCls = Class.forName(
-                        "android.view.ViewTreeObserver$OnComputeInternalInsetsListener", false, cl);
                 ViewTreeObserver vto = v.getViewTreeObserver();
                 if (vto != null && vto.isAlive()) {
-                    ViewTreeObserver.class.getMethod("removeOnComputeInternalInsetsListener", listenerCls)
-                            .invoke(vto, proxy);
+                    Method removeMethod = sVtoRemoveInsetsMethod;
+                    if (removeMethod == null) {
+                        Class<?> listenerCls = Class.forName(
+                                "android.view.ViewTreeObserver$OnComputeInternalInsetsListener",
+                                false, v.getClass().getClassLoader());
+                        removeMethod = ViewTreeObserver.class.getMethod(
+                                "removeOnComputeInternalInsetsListener", listenerCls);
+                    }
+                    removeMethod.invoke(vto, proxy);
                 }
             } catch (Throwable ignored) {
             }
         }
-        if (wasActive) {
-            Object wc = currentWindowController();
-            if (wc != null) LockShadeReflection.callOrNull(wc, "applyWindowLayoutParams");
+        if (wasActive && applyLayout) {
+            applyWindowLayoutParamsOnce();
         }
+        return wasActive;
     }
 
     // ------------------------------------------------------------------ HotReload lifecycle
@@ -4132,6 +5154,7 @@ public final class LockShadeController {
         endSession(true, "retire");
         unregisterTaskStackListener();
         LockShadeTouch.resetTracking();
+        LockShadeNoSink.retire();
         LockShadeLayout.retire();
         LockShadeMaterial.retire();
         LockShadeBackdrop.retire();
@@ -4142,6 +5165,10 @@ public final class LockShadeController {
         sRootView = null;
         sNssl = null;
         sNsslController = null;
+        sFaceMaskInteractor = null;
+        sLastTopMaskVisible = false;
+        sLastTopMaskFadeEndY = Integer.MIN_VALUE;
+        sRealLockCoverMaskApplied = false;
         sAmbientState = null;
         sWindowController = null;
         sControlCenter = null;
@@ -4164,7 +5191,18 @@ public final class LockShadeController {
         sSwitchProgressAnimator = null;
         sSwitchVelocityTracker = null;
         sSwitchShadeTouchHandler = null;
+        sCcEventHandler = null;
+        sCcHandleExpandMethod = null;
+        sHasCachedNativeSwitching = false;
+        sCachedNativeSwitching = false;
+        sCcLiveExpansion = 0f;
+        invalidateCcStateCache();
+        clearTopRightCcPull();
         sDismissViewController = null;
+        sPanelAnimStatesResolved = false;
+        sPanelAnimStateExpandInit = null;
+        sPanelAnimStateSlideIn = null;
+        sPanelAnimStateAppeared = null;
         sNativeSwitchDownTime = 0L;
         sIgnoredSwitchDownTime = 0L;
         sSwFieldSwitching = null;
@@ -4197,6 +5235,7 @@ public final class LockShadeController {
         sRevealHasTranslateAncestor.clear();
         sScrimViews.clear();
         sCachedNotifContainer = null;
+        sPanelFieldNotifContainer = null;
         sCachedDismissView = null;
         sNsslHasTranslateAncestor = false;
         sNcHasTranslateAncestor = false;
@@ -4205,12 +5244,21 @@ public final class LockShadeController {
         sCachedDeviceCornerPx = -1f;
         sLastPreDrawMaintenanceMs = 0L;
         sPrewarmScheduled = false;
+        sHostViewsCollectedAtMs = 0L;
+        sHostViewsPanelRef = null;
+        sHostViewsNsslRef = null;
+        sReusableInsetsProxy = null;
+        sInsetsProxyClassLoader = null;
+        sInsetsListenerClass = null;
+        sVtoAddInsetsMethod = null;
+        sVtoRemoveInsetsMethod = null;
         LockShadeReflection.clearCache();
     }
 
     public static String describe() {
         return "enabled=" + enabled()
                 + " hooksOk=" + sHooksOk
+                + " phoneLandBlocked=" + isBlockedByPhoneLandscape()
                 + " state=" + LockShadeState.stateName(sState)
                 + " progress=" + Math.round(sProgress * 1000f) / 1000f
                 + " target=" + Math.round(sTarget * 1000f) / 1000f

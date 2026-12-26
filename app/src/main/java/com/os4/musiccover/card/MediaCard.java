@@ -1,4 +1,5 @@
 package com.os4.musiccover.card;
+import com.os4.musiccover.HyperLightCompat;
 import com.os4.musiccover.LockHold;
 import com.os4.musiccover.Main;
 import com.os4.musiccover.ModuleState;
@@ -369,6 +370,9 @@ public final class MediaCard {
         // settle rule stamps its clock from the first read, and the first read after the morph
         // stops is the same rectangle the skipped ones would have been stamped with.
         if (p > 0f && p < 1f) return;
+        // Skip screen-coordinate sampling while unlocked LockShade/compat is pulling, dismissing,
+        // or horizontally switching; the card moves every frame and cannot settle until OPEN.
+        if (HyperLightCompat.active() && !HyperLightCompat.isSettledOpen()) return;
         // Not while dozing. AOD shows the keyguard and holds still for as long as it is up, so
         // it sails past the settle rule below - and it lays the card out somewhere else, which
         // is how the preview ended up drawing it too high. isInteractive() is false in doze.

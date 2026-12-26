@@ -134,18 +134,29 @@ internal class MiniPlayerController(
         stackHost.holdKept()
         groupMotion.holdRows()
         val transitionMoving = HyperLightCompat.isBuiltInActive() && !HyperLightCompat.isSettledOpen()
-        if (!transitionMoving) {
+        val entryAligning = com.os4.musiccover.shade.LockShadeController.isSuppressingStackEntryAnim()
+        if (!transitionMoving || entryAligning) {
             // The rows can settle after the stack last told the clock where they are - a row let out
             // is laid out a frame or more after the list changed. The clock is asked again then.
+            // During built-in LockShade pull/settle entry, reasserting immediately snaps the clock
+            // as soon as rows finish laying out instead of leaving it overlapping until OPEN.
             val top = stackHost.stackContentTop()
             if (top.isNaN() != clockTopAsked.isNaN() || kotlin.math.abs(top - clockTopAsked) > 2f) {
                 clockTopAsked = top
-                ClockRoom.reassertClockRoom()
+                if (entryAligning) ClockRoom.reassertClockRoomImmediate()
+                else ClockRoom.reassertClockRoom()
             }
         }
+        val wasVisible = player?.visibility == View.VISIBLE
         updateVisibility()
-        if (player?.visibility == View.VISIBLE) {
-            position()
+        val p = player
+        if (p != null && p.visibility == View.VISIBLE) {
+            // While LockShade is pulling/dismissing/switching, host layout and button rest geometry
+            // are static; followShortcuts() tracks the live translation/alpha without running
+            // 120Hz stackFloor() JSON serialization and fingerprint coordinate queries.
+            if (!transitionMoving || !wasVisible || p.width <= 0) {
+                position()
+            }
             followShortcuts()
         }
         shortcutDiscs.updateDiscs()
@@ -155,6 +166,7 @@ internal class MiniPlayerController(
 
     private val followRelative = Matrix()
     override val followHost = Matrix()
+    private val tmpLoc = IntArray(2)
     override var followRoot: WeakReference<View>? = null
     override var rowHeldOff = false
     private var shortcutRow: WeakReference<View>? = null
@@ -961,11 +973,11 @@ internal class MiniPlayerController(
 
     /** The small island on screen, at rest. */
     override fun smallBoxOnScreen(): CoverMorphMotion.Box {
-        val xy = IntArray(2).also(host::getLocationOnScreen)
+        host.getLocationOnScreen(tmpLoc)
         val d = smallRestHeight().toFloat()
         val w = smallRestWidth().toFloat()
-        return CoverMorphMotion.Box(xy[0] + smallRest[0] - w / 2f,
-            xy[1] + smallRest[1] - d / 2f, w, d)
+        return CoverMorphMotion.Box(tmpLoc[0] + smallRest[0] - w / 2f,
+            tmpLoc[1] + smallRest[1] - d / 2f, w, d)
     }
 
 
@@ -1519,7 +1531,8 @@ internal class MiniPlayerController(
      */
     private fun startSceneFlight(native: View, toNative: Boolean): Boolean {
         if (busyForSceneFlight()) return false
-        val view = player?.takeIf { it.visibility == View.VISIBLE } ?: return false
+        val view = player?.takeIf { !toNative || it.visibility == View.VISIBLE } ?: return false
+        val rowEmpty = !toNative && view.visibility != View.VISIBLE
         swapMotion.endSwap()
         endRow()
         resetIslandDrag()
@@ -1534,21 +1547,45 @@ internal class MiniPlayerController(
             flightState.flightHome = if (fromSmall) HOME_SMALL else HOME_PILL
             flightState.flightOut = false
         } else {
-            if (noteMorphMotion.prepareFlight(MUSIC_ISLAND) == null) return false
+            val flight = noteMorphMotion.prepareFlight(MUSIC_ISLAND) ?: return false
             flightState.noteMorphKey = MUSIC_ISLAND
             flightState.flightFromSmall = false
             flightState.flightOut = false
-            flightState.flightHome = if (MUSIC_ISLAND in flightState.releasedFromSmall) HOME_SMALL else HOME_PILL
-            if (flightState.flightHome == HOME_PILL) {
-                // The pill is the music's again: whatever took it forms into the small place.
-                val oldBig = selectedIsland
-                val oldSmall = smallKey
+            flightState.flightHome = if (rowEmpty || MUSIC_ISLAND !in flightState.releasedFromSmall) HOME_PILL else HOME_SMALL
+            if (rowEmpty) {
+                // No other islands sit in the row (e.g. Tier-2 cards are expanded): bring the
+                // pill back under the flight so the cover collapses straight into the island in
+                // one step instead of falling back to a card morph and flashing into the pill.
                 selectedIsland = MUSIC_ISLAND
                 refresh()
-                swapMotion.startSwap(oldBig, oldSmall, intoSmall = true)
+                position()
+                if (view.visibility != View.VISIBLE || view.restBoxOnScreen() == null) {
+                    flightState.noteMorphKey = null
+                    noteMorphMotion.dropFlight()
+                    refresh()
+                    return false
+                }
+                if (flight.layoutParams.width != view.layoutParams.width ||
+                    flight.layoutParams.height != view.layoutParams.height) {
+                    if (noteMorphMotion.prepareFlight(MUSIC_ISLAND) == null) {
+                        flightState.noteMorphKey = null
+                        noteMorphMotion.dropFlight()
+                        refresh()
+                        return false
+                    }
+                }
+            } else {
+                if (flightState.flightHome == HOME_PILL) {
+                    // The pill is the music's again: whatever took it forms into the small place.
+                    val oldBig = selectedIsland
+                    val oldSmall = smallKey
+                    selectedIsland = MUSIC_ISLAND
+                    refresh()
+                    swapMotion.startSwap(oldBig, oldSmall, intoSmall = true)
+                }
+                refresh()
+                position()
             }
-            refresh()
-            position()
         }
         morphScene = true
         // The card is the flight's other end: out from under the pill's suppression.
@@ -2405,14 +2442,14 @@ internal class MiniPlayerController(
     /** The torch's right edge or the camera's left edge, where the pill's touch area stops. */
     private fun buttonEdge(button: View, inner: Boolean): Float? {
         if (!button.isShown || button.width <= 0) return null
-        val xy = IntArray(2).also(button::getLocationOnScreen)
-        return if (inner) (xy[0] + button.width).toFloat() else xy[0].toFloat()
+        button.getLocationOnScreen(tmpLoc)
+        return if (inner) (tmpLoc[0] + button.width).toFloat() else tmpLoc[0].toFloat()
     }
 
     override fun onButton(button: View, x: Float, y: Float): Boolean {
         if (!button.isShown || button.width <= 0) return false
-        val xy = IntArray(2).also(button::getLocationOnScreen)
-        return x >= xy[0] && x < xy[0] + button.width && y >= xy[1] && y < xy[1] + button.height
+        button.getLocationOnScreen(tmpLoc)
+        return x >= tmpLoc[0] && x < tmpLoc[0] + button.width && y >= tmpLoc[1] && y < tmpLoc[1] + button.height
     }
 
     fun showMiniPlayer() {
@@ -2734,9 +2771,10 @@ internal class MiniPlayerController(
         val musicSettled = MUSIC_ISLAND in islandKeys && flightState.noteMorphKey != MUSIC_ISLAND &&
             cardExchange.exchange?.has(MUSIC_ISLAND) != true
         // A notification's morph is not the media card's: the card stays put away. The music's own
-        // flight is: the row stays up under it, through a scene too.
-        val cardMoving = (morph != null || groupMotion.group != null) &&
-            (flightState.noteMorphKey == null || flightState.noteMorphKey == MUSIC_ISLAND)
+        // flight is: the row stays up under it, through a scene too (including before its morph is
+        // created while startSceneFlight brings an empty row back for the landing pill).
+        val cardMoving = flightState.noteMorphKey == MUSIC_ISLAND ||
+            (morph != null || groupMotion.group != null) && flightState.noteMorphKey == null
         fun presentationWith(transition: Boolean) = MiniPlayerPresentationPolicy.evaluate(
             MiniPlayerPresentationInput(
                 enabled = enabled,
@@ -2916,8 +2954,10 @@ internal class MiniPlayerController(
         // A dismissed card is the OEM's to take away, not ours to bring back.
         if (!Main.miniPlayerMediaCardPresent()) return
         val current = transitionHeader() ?: return
-        if (current.visibility != View.VISIBLE) current.visibility = View.VISIBLE
+        val visChanged = current.visibility != View.VISIBLE
+        if (visChanged) current.visibility = View.VISIBLE
         if (current.alpha < 0.99f) current.alpha = 1f
+        if (visChanged) com.os4.musiccover.shade.LockShadeNoSink.onMediaHeaderSuppressionChanged()
     }
 
     private fun updateHeader() {
@@ -2932,6 +2972,7 @@ internal class MiniPlayerController(
             }
         }
         if (current == null) return
+        val wasVisible = current.visibility == View.VISIBLE
         // INVISIBLE keeps the OEM layout measured but prevents its renderer/property animator
         // from winning a frame over an alpha-only suppression during metadata replacement.
         suppressedHeaders.suppress(current,
@@ -2940,13 +2981,21 @@ internal class MiniPlayerController(
             if (current.visibility != state.visibility) current.visibility = state.visibility
             if (current.alpha != state.alpha) current.alpha = state.alpha
         }
+        if (wasVisible && current.visibility != View.VISIBLE) {
+            com.os4.musiccover.shade.LockShadeNoSink.onMediaHeaderSuppressionChanged()
+        }
     }
 
     private fun restoreHeader() {
         nativeSuppressionRequested = false
+        var restoredAny = false
         suppressedHeaders.restore { view, state ->
+            if (view.visibility != state.visibility) restoredAny = true
             view.visibility = state.visibility
             view.alpha = state.alpha
+        }
+        if (restoredAny) {
+            com.os4.musiccover.shade.LockShadeNoSink.onMediaHeaderSuppressionChanged()
         }
     }
 
@@ -3146,8 +3195,8 @@ internal class MiniPlayerController(
     /** The sensor in the host's coordinates, or null. */
     fun fingerprintInHost(): android.graphics.Rect? {
         val fod = MiniPlayerRuntime.fingerprintArea(context) ?: return null
-        val at = IntArray(2).also(host::getLocationOnScreen)
-        return android.graphics.Rect(fod).apply { offset(-at[0], -at[1]) }
+        host.getLocationOnScreen(tmpLoc)
+        return android.graphics.Rect(fod).apply { offset(-tmpLoc[0], -tmpLoc[1]) }
     }
 
 

@@ -30,12 +30,19 @@ class LockShadeUiProviderTest {
         assertEquals(LockShadeConfig.DEFAULT.bgSplit, hookFromUi.bgSplit)
         assertEquals(LockShadeConfig.DEFAULT.bgRev, hookFromUi.bgRev)
         assertEquals(LockShadeConfig.DEFAULT.noSink, hookFromUi.noSink)
+        assertEquals(false, LockShadeConfig.DEFAULT.clearAll)
         assertEquals(LockShadeConfig.DEFAULT.clearAll, hookFromUi.clearAll)
         assertEquals(LockShadeConfig.DEFAULT.shadeStyle, hookFromUi.shadeStyle)
         assertEquals(LockShadeConfig.DEFAULT.classicDesktopBlurRadius, hookFromUi.classicDesktopBlurRadius)
         assertEquals(LockShadeConfig.DEFAULT.classicWallpaperBlurRadius, hookFromUi.classicWallpaperBlurRadius)
         assertEquals(LockShadeConfig.DEFAULT.classicFadeEndPercent, hookFromUi.classicFadeEndPercent)
+        assertEquals(false, LockShadeConfig.DEFAULT.phoneLandscapeEnabled)
+        assertEquals(LockShadeConfig.DEFAULT.phoneLandscapeEnabled, hookFromUi.phoneLandscapeEnabled)
         assertEquals(uiDef, uiRoundTrip)
+
+        val phoneLandOnJson = uiDef.copy(phoneLandscapeEnabled = true).toJson()
+        assertTrue(LockShadeConfig.parse(phoneLandOnJson).phoneLandscapeEnabled)
+        assertTrue(LockShadeUiConfig.fromJson(phoneLandOnJson).phoneLandscapeEnabled)
 
         val classicJson = uiDef.copy(
             shadeStyle = LockShadeUiConfig.STYLE_CLASSIC_BLUR,
@@ -62,6 +69,7 @@ class LockShadeUiProviderTest {
         )
 
         val clamped = LockShadeUiConfig(
+            coverScaleEnabled = true,
             coverScaleRatio = -0.5f,
             bgBlurRadius = 999,
             coverMaterial = 99,
@@ -70,19 +78,25 @@ class LockShadeUiProviderTest {
             coverRefractionRatio = 9f,
             bgSource = 5,
             bgRev = -3,
+            clearAll = true,
             shadeStyle = 99,
             classicDesktopBlurRadius = 999,
             classicWallpaperBlurRadius = -10,
             classicFadeEndPercent = 10,
         ).normalized()
+        assertEquals(false, clamped.coverScaleEnabled)
+        assertEquals(false, LockShadeUiConfig.fromJson("{\"coverScaleEnabled\":true}").coverScaleEnabled)
         assertEquals(0.0f, clamped.coverScaleRatio, 0.001f)
-        assertEquals(150, clamped.bgBlurRadius)
+        assertEquals(0, clamped.bgBlurRadius)
+        assertEquals(0, LockShadeUiConfig.fromJson("{\"bgBlurRadius\":80}").bgBlurRadius)
         assertEquals(LockShadeUiConfig.MATERIAL_BLUR, clamped.coverMaterial)
         assertEquals(0, clamped.coverBlurRadius)
         assertEquals(160, clamped.coverGlassBlurRadius)
         assertEquals(4.0f, clamped.coverRefractionRatio, 0.001f)
         assertEquals(LockShadeUiConfig.BG_SYSTEM, clamped.bgSource)
         assertEquals(0, clamped.bgRev)
+        assertEquals(false, clamped.clearAll)
+        assertEquals(false, LockShadeUiConfig.fromJson("{\"clearAll\":true}").clearAll)
         assertEquals(LockShadeUiConfig.STYLE_SOFT_GLASS, clamped.shadeStyle)
         assertEquals(150, clamped.classicDesktopBlurRadius)
         assertEquals(0, clamped.classicWallpaperBlurRadius)
